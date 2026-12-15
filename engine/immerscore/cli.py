@@ -97,10 +97,33 @@ def build_parser() -> argparse.ArgumentParser:
     )
     evaluate.add_argument("story", help="story folder")
     evaluate.add_argument("--audio", action="store_true", help="run the audio evals on the last render")
-    evaluate.add_argument("--strict", action="store_true", help="exit with code 1 when a blocking eval fails")
-    evaluate.add_argument("--talk", action="store_true", help="run the golden set against /api/talk (M5)")
+    evaluate.add_argument(
+        "--strict",
+        action="store_true",
+        help="exit with code 1 when a blocking eval fails, or when --talk misses its thresholds",
+    )
+    evaluate.add_argument(
+        "--talk",
+        action="store_true",
+        help="run the golden set against /api/talk; without --endpoint, only validate the golden set",
+    )
     evaluate.add_argument("--endpoint", metavar="URL", help="base URL of the web app for --talk")
     evaluate.add_argument("--golden", metavar="FILE", help="golden set (default: stories/<id>/talk-golden.jsonl)")
+    evaluate.add_argument(
+        "--token",
+        metavar="TOKEN",
+        help="test token of an EVAL tester for --talk (default: the first EVAL label of TEST_TOKENS)",
+    )
+    evaluate.add_argument("--label", metavar="NAME", help="suffix of the --talk report name, for example the model")
+    evaluate.add_argument(
+        "--price-in", type=float, metavar="X", help="price of one million prompt tokens, for the --talk cost estimate"
+    )
+    evaluate.add_argument(
+        "--price-out", type=float, metavar="Y", help="price of one million completion tokens, for the --talk cost"
+    )
+    evaluate.add_argument(
+        "--delay", type=float, default=0.5, metavar="SECONDS", help="pause between two --talk calls (default 0.5)"
+    )
 
     publish = commands.add_parser(
         "publish",
@@ -356,10 +379,12 @@ def cmd_render(args: argparse.Namespace) -> int:
 
 
 def cmd_eval(args: argparse.Namespace) -> int:
-    """`eval --audio`: the audio evals again on the last render (evals/last_render.py). `--talk` is M5."""
-    if args.talk:
-        print("immerscore eval --talk: not implemented yet (M5)", file=sys.stderr)
+    """`eval --audio`: the audio evals again on the last render (evals/last_render.py). `--talk`: evals/talk.py."""
+    if args.talk and args.audio:
+        print("immerscore eval: give --audio or --talk, not both", file=sys.stderr)
         return EXIT_USAGE
+    if args.talk:
+        return _eval_talk(args)
     if not args.audio:
         print("immerscore eval: give --audio to run the audio evals of the last render", file=sys.stderr)
         return EXIT_USAGE
@@ -371,6 +396,37 @@ def cmd_eval(args: argparse.Namespace) -> int:
     try:
         run = evaluate_last_render(folder, args.forced, args.strict, say=lambda line: print(line, flush=True))
     except LastRenderError as exc:
+        print(f"immerscore eval: {exc}", file=sys.stderr)
+        return EXIT_ERRORS
+    return run.exit_code
+
+
+def _eval_talk(args: argparse.Namespace) -> int:
+    """`eval --talk`: validate the golden set, then with --endpoint run it against /api/talk (PRD 16.2)."""
+    from .evals.talk import TalkEvalError, TalkEvalOptions, run_talk_eval
+
+    folder = _story_folder(args)
+    if folder is None:
+        return EXIT_USAGE
+    if (args.price_in is None) != (args.price_out is None):
+        print("immerscore eval: give both --price-in and --price-out, or neither", file=sys.stderr)
+        return EXIT_USAGE
+    if any(value is not None and value < 0 for value in (args.price_in, args.price_out, args.delay)):
+        print("immerscore eval: --price-in, --price-out and --delay must be 0 or more", file=sys.stderr)
+        return EXIT_USAGE
+    options = TalkEvalOptions(
+        endpoint=args.endpoint,
+        golden=Path(args.golden) if args.golden else None,
+        token=args.token,
+        label=args.label,
+        price_in=args.price_in,
+        price_out=args.price_out,
+        strict=args.strict,
+        delay=args.delay,
+    )
+    try:
+        run = run_talk_eval(folder, options, say=lambda line: print(line, flush=True))
+    except TalkEvalError as exc:
         print(f"immerscore eval: {exc}", file=sys.stderr)
         return EXIT_ERRORS
     return run.exit_code

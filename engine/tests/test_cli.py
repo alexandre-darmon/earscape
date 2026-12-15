@@ -59,15 +59,15 @@ def test_options_of_later_commands_are_registered():
 
 
 @pytest.mark.parametrize(
-    "argv, milestone",
+    "argv, message",
     [
-        (["eval", "s", "--talk"], "M5"),
-        (["eval", "s", "--audio", "--talk"], "M5"),
+        (["eval", "s", "--talk"], "story folder not found"),
+        (["eval", "s", "--audio", "--talk"], "give --audio or --talk, not both"),
     ],
 )
-def test_later_commands_exit_with_2(capsys, argv, milestone):
+def test_eval_talk_usage_errors_exit_with_2(capsys, argv, message):
     assert main(argv) == 2
-    assert f"not implemented yet ({milestone}" in capsys.readouterr().err
+    assert message in capsys.readouterr().err
 
 
 def test_render_needs_a_story_folder(capsys, tmp_path):
