@@ -1,0 +1,14 @@
+# Shared cast of the test fixtures.
+NARRATOR:
+  display: "Narrateur"
+  engine: voxtral
+  voice: fr_female
+  spatial: head
+
+BASTIEN:
+  display: "Bastien"
+  engine: voxtral
+  voice: fr_male
+  style: "voix grave"
+  pos: front-mid
+  room: outdoor-rain
