@@ -8,6 +8,9 @@
 
 export type TestTokens = ReadonlyMap<string, string>;
 
+/** sessions.tester holds 1 to 64 characters (db/schema.sql). */
+export const MAX_LABEL_CHARS = 64;
+
 /**
  * Parse TEST_TOKENS. A missing or malformed value gives an empty map, so every test link returns
  * 404 instead of crashing the page. A Map (not a plain object) keeps keys such as "constructor"
@@ -32,7 +35,9 @@ export function parseTestTokens(raw: string | undefined): TestTokens {
   }
 
   for (const [token, label] of Object.entries(data)) {
-    if (token.trim() !== "" && typeof label === "string" && label.trim() !== "") {
+    // A label the database cannot store would make every session of that link fail: the link is closed instead.
+    const storable = typeof label === "string" && label.length <= MAX_LABEL_CHARS && !label.includes("\u0000");
+    if (token.trim() !== "" && storable && label.trim() !== "") {
       tokens.set(token, label);
     }
   }

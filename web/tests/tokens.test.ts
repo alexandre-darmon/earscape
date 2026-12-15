@@ -33,6 +33,11 @@ describe("TEST_TOKENS", () => {
     expect([...tokens.entries()]).toEqual([["d", "T04"]]);
   });
 
+  it("ignores labels that the sessions table cannot store (over 64 characters, or U+0000)", () => {
+    const raw = JSON.stringify({ a: "T".repeat(65), b: "T".repeat(64), c: "T\u000001" });
+    expect([...parseTestTokens(raw).keys()]).toEqual(["b"]);
+  });
+
   it("accepts only configured tokens", () => {
     const raw = '{"k7f3": "T01"}';
     expect(testerForToken("k7f3", raw)).toBe("T01");
