@@ -5,7 +5,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { TalkNode } from "@/lib/runtime/manifest";
-import { buildMessages, buildUserMessage, CLASSIFIER_SYSTEM_PROMPT } from "@/lib/talk/prompt";
+import { buildMessages, buildUserMessage, CLASSIFIER_SYSTEM_PROMPT, replyText } from "@/lib/talk/prompt";
 import { fixtureManifest, freshManifest } from "./fixtures/ep00-mini.manifest";
 
 const manifest = freshManifest();
@@ -65,6 +65,13 @@ Answer with JSON only:
     expect(user).toContain(
       'Player: "Euh"\nBastien: "Quoi ? Parle plus fort, avec ce vacarme !"\nPlayer: "Ouvre !"\nBastien: "Je ne reçois pas d\'ordres. Pas ce soir."',
     );
+  });
+
+  it("reads an author reply named not_understood as that reply", () => {
+    const copy = JSON.parse(JSON.stringify(freshManifest()).replaceAll('"r_order"', '"not_understood"')) as typeof manifest;
+    const talk = copy.nodes.bastien as TalkNode;
+    expect(replyText(talk, "not_understood")).toBe("Je ne reçois pas d'ordres. Pas ce soir.");
+    expect(replyText(bastien, "not_understood")).toBe("Quoi ? Parle plus fort, avec ce vacarme !");
   });
 
   it("quotes the player's words so they cannot add lines to the prompt", () => {

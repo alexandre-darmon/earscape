@@ -158,7 +158,8 @@ export class StoryRuntime {
     this.flags = new Set(state.flags);
     this.lastStep = { ...result, flags: [...result.flags], node, source };
 
-    const clip: ClipId = result.reply === NOT_UNDERSTOOD ? "not_understood" : `reply:${result.reply}`;
+    // By the intent, not the reply id: an author may name a reply "not_understood" (only intent ids reserve it).
+    const clip: ClipId = result.intent === NOT_UNDERSTOOD ? "not_understood" : `reply:${result.reply}`;
     const actions: Action[] = [{ kind: "playClip", node, clip }];
     if (result.ended && result.outcome !== null && result.next !== null) {
       this.lastTalk = { node, outcome: result.outcome };

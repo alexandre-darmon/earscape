@@ -18,11 +18,14 @@ import { clockText } from "../view-text";
 /**
  * « Appuie pour parler », then « Appuie pour arrêter » with a timer and the input level. Taps call
  * the session synchronously, so the recorder opens the microphone inside the gesture (Safari).
+ * While the microphone opens, the button is aria-disabled, not disabled: a disabled button loses the
+ * keyboard focus, and space would then pause the story instead of stopping the recording.
  */
 export function VoicePanel({ view, session }: { view: TalkView; session: PlayerSession }) {
   const t = COPY.talk;
   const recording = view.voice === "recording";
-  const disabled = view.waiting || view.paused || view.voice === "starting";
+  const opening = view.voice === "starting";
+  const disabled = view.waiting || view.paused;
   return (
     <div className="flex flex-col items-center gap-3">
       <button
@@ -30,8 +33,13 @@ export function VoicePanel({ view, session }: { view: TalkView; session: PlayerS
         aria-pressed={recording}
         aria-describedby="talk-voice-hint"
         disabled={disabled}
-        onClick={() => (recording ? session.stopRecording() : session.startRecording())}
-        className="group flex flex-col items-center gap-3 rounded-3xl px-6 py-2 disabled:cursor-not-allowed disabled:opacity-40"
+        aria-disabled={opening || undefined}
+        onClick={() => {
+          if (opening) return;
+          if (recording) session.stopRecording();
+          else session.startRecording();
+        }}
+        className="group flex flex-col items-center gap-3 rounded-3xl px-6 py-2 disabled:cursor-not-allowed disabled:opacity-40 aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
       >
         <span className="relative flex size-32 items-center justify-center">
           {recording ? <LevelRing session={session} /> : null}
@@ -167,12 +175,14 @@ function switchLabel(mode: TalkMode, view: TalkView): string {
 
 /**
  * The other inputs of this turn: « Écrire plutôt », « Je ne peux pas parler », « Parler plutôt ».
- * Hidden in phase 1 (tap only) and during a turn whose input failed (its tap options stay).
+ * Hidden in phase 1 (tap only) and during a turn whose input failed (its tap options stay). Usable
+ * while the microphone opens, so an unanswered permission prompt never blocks the talk: switching
+ * drops the opening microphone (PlayerSession.showTalkInput).
  */
 export function InputSwitch({ view, session }: { view: TalkView; session: PlayerSession }) {
   const others = view.modes.filter((mode) => mode !== view.panel);
   if (others.length === 0 || view.notice === "fallback") return null;
-  const disabled = view.voice !== "idle" || view.thinking || view.paused;
+  const disabled = view.voice === "recording" || view.thinking || view.paused;
   return (
     <div className={`grid gap-2 ${others.length > 1 ? "grid-cols-2" : "grid-cols-1"}`}>
       {others.map((mode) => (

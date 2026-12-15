@@ -131,6 +131,29 @@ describe("checkManifestShape", () => {
     expect(shape((m) => (m.variants = ["rich"])).message).toContain("both variants");
   });
 
+  it("accepts a node id or a reply id named src, which the schema allows", () => {
+    const renamed = JSON.parse(
+      JSON.stringify(freshManifest()).replaceAll('"end-success"', '"src"').replaceAll('"r_order"', '"src"'),
+    ) as Manifest;
+    expect(Object.keys(renamed.nodes)).toContain("src");
+    const manifest = checkManifestShape(renamed, "ep00-la-crue");
+    const talk = manifest.nodes.bastien;
+    expect(talk?.type === "talk" && Object.keys(talk.replies)).toContain("src");
+  });
+
+  it("still refuses an audio reference without a duration or with a src that is not text", () => {
+    const noDuration = shape((m) => {
+      const intro = m.nodes.intro;
+      if (intro?.type === "scene" && intro.audio.rich) delete (intro.audio.rich as Partial<{ duration: number }>).duration;
+    });
+    expect(noDuration.message).toContain("intro.audio.rich: duration must be above 0");
+    const numberSrc = shape((m) => {
+      const intro = m.nodes.intro;
+      if (intro?.type === "scene" && intro.audio.rich) (intro.audio.rich as unknown as { src: number }).src = 5;
+    });
+    expect(numberSrc.message).toContain("intro.audio.rich: '5' is not an audio file name");
+  });
+
   it("refuses an audio name that leaves the story folder", () => {
     const error = shape((m) => {
       const intro = m.nodes.intro;

@@ -397,3 +397,53 @@ test("phase 2: the microphone is released after each turn and when the page is h
   const events = (await readBack(page, sessionId)).events;
   expect(events.filter((event) => event.type === "talk_fallback")).toEqual([]);
 });
+
+test("phase 2: by keyboard, space on « Appuie pour parler » starts the recording and space again stops it", async ({ page }) => {
+  await instrumentAudio(page);
+  const talk = await interceptTalk(page);
+  const { sessionId } = await startSession(page, "p2-");
+  await acceptConsent(page, false);
+  await reachTalk(page);
+
+  await expect(mic(page)).toBeEnabled();
+  await mic(page).focus();
+  await page.keyboard.press(" ");
+  const stop = button(page, "Appuie pour arrêter");
+  await expect(stop).toBeVisible();
+  // The button keeps the focus while the microphone opens, so the next key press reaches it.
+  await expect(stop).toBeFocused();
+  await page.waitForTimeout(800);
+  await page.keyboard.press(" ");
+  await expect(status(page, "Bastien réfléchit…")).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const spoken = await talk.next();
+  expect(spoken.audio).not.toBeNull();
+  await answer(spoken, "open_question", "Qu'est-ce qui te retient ?");
+  await expect(mic(page)).toBeEnabled();
+
+  const events = (await readBack(page, sessionId)).events;
+  expect(events.filter((event) => event.type === "pause")).toEqual([]);
+});
+
+test("phase 2: while the microphone permission waits, « Je ne peux pas parler » still shows the tap options", async ({ page }) => {
+  await instrumentAudio(page);
+  // A permission prompt the listener leaves unanswered: getUserMedia never settles.
+  await page.addInitScript(() => {
+    MediaDevices.prototype.getUserMedia = () => new Promise<MediaStream>(() => undefined);
+  });
+  await interceptTalk(page);
+  await startSession(page, "p2-");
+  await acceptConsent(page, false);
+  await reachTalk(page);
+
+  await expect(mic(page)).toBeEnabled();
+  await mic(page).click();
+  await expect(status(page, "Ouverture du micro…")).toBeVisible();
+  await expect(button(page, "Écrire plutôt")).toBeEnabled();
+  await expect(button(page, "Je ne peux pas parler")).toBeEnabled();
+  await read(page);
+  await button(page, "Je ne peux pas parler").click();
+  await expect(button(page, "Lui demander ce qui le retient")).toBeEnabled();
+  await expect(button(page, "Parler plutôt")).toBeEnabled();
+  await expect(status(page, "Ouverture du micro…")).toHaveCount(0);
+});

@@ -37,10 +37,14 @@ export function characterName(manifest: Manifest, talk: TalkNode): string {
   return member?.display ?? talk.character;
 }
 
-/** The text of a reply id of the history, or of the not_understood clip. Null for an unknown id. */
+/**
+ * The text of a reply id of the history, or of the not_understood clip. Null for an unknown id.
+ * A reply the author named "not_understood" wins over the built-in clip: the player then leaves the
+ * built-in clip out of the history (PlayerSession), so the two are never mixed up.
+ */
 export function replyText(talk: TalkNode, reply: string): string | null {
-  if (reply === NOT_UNDERSTOOD) return talk.not_understood.text;
-  return Object.hasOwn(talk.replies, reply) ? (talk.replies[reply]?.text ?? null) : null;
+  if (Object.hasOwn(talk.replies, reply)) return talk.replies[reply]?.text ?? null;
+  return reply === NOT_UNDERSTOOD ? talk.not_understood.text : null;
 }
 
 /** The user message of PRD 15.2. Reply ids of the history must exist (the route checks them first). */
