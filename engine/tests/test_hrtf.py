@@ -38,14 +38,15 @@ def zipped(members: dict[str, bytes]) -> bytes:
 
 
 def test_dataset_is_pinned_to_one_url_with_a_permissive_license():
-    assert hrtf.URL.startswith("https://www.york.ac.uk/sadie-project/") and hrtf.LICENSE == "Apache-2.0"
+    assert hrtf.URL.startswith("https://zenodo.org/records/12092466/") and hrtf.LICENSE == "Apache-2.0"
+    assert "D1" in hrtf.URL and hrtf.FILE.startswith("D1_") and "KU 100" in hrtf.DATASET
     assert hrtf.FILE.endswith(".sofa") and "48K" in hrtf.FILE
     assert hrtf.SHA256 is None or len(hrtf.SHA256) == 64
 
 
 def test_fetch_extracts_checks_and_prints_the_engines_yaml_line(root, sofa_bytes):
     archive = zipped(
-        {"D2/readme.txt": b"x", f"D2/{hrtf.FILE}": sofa_bytes, "D2/D2_44K_16bit_256tap_FIR_SOFA.sofa": b"x"}
+        {"D1/readme.txt": b"x", f"D1/{hrtf.FILE}": sofa_bytes, "D1/D1_44K_16bit_256tap_FIR_SOFA.sofa": b"x"}
     )
     said: list[str] = []
     asked: list[str] = []

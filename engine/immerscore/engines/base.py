@@ -10,6 +10,7 @@ key, or None). Optional attributes, read with getattr by `generate.py`:
 - `loads_model` (default True): the RAM guard runs before and after `load()`. False for fake and file.
 - `needs_prompt_en` (default True for sfx, music and sing): the engine needs an English prompt (`en=`).
 - `needs_reference` (default False): the engine clones a recording (`Request.reference`), as Chatterbox.
+- `uses_lang` (default False): the engine sends `Request.lang` to its model, so the asset key holds it.
 - `voices(lang) -> list[str]`: preset voice ids for a language, used by `immerscore cast`.
 
 Speech-to-text engines (kind `stt`) have `transcribe(audio, lang, reference=None) -> str` instead of
@@ -43,6 +44,9 @@ FORCEABLE_ENGINES = ("fake",)
 MODEL_IDS = {
     "voxtral": "mlx-community/Voxtral-4B-TTS-2603-mlx-4bit",
     "chatterbox": "mlx-community/chatterbox-fp16",
+    # Stable Audio 3 small, one model per kind (docs/spikes/s2-desk-research.md).
+    "stableaudio3-sfx": "mlx-community/stable-audio-3-small-sfx",
+    "stableaudio3-music": "mlx-community/stable-audio-3-small-music",
 }
 
 # Implemented engines, imported only when used.
@@ -54,13 +58,15 @@ _FACTORIES = {
     "mlx-whisper": "immerscore.engines.stt_mlx_whisper:MlxWhisperEngine",
     "library": "immerscore.engines.library:LibraryEngine",
     "ollama": "immerscore.engines.translate_ollama:OllamaTranslateEngine",
+    "stableaudio3": "immerscore.engines.stableaudio3:StableAudio3Engine",
 }
 
-# Engines that engines.yaml may list before they exist, with the reason they are unavailable.
+# Engines that engines.yaml lists without an adapter yet, with the reason they are unavailable.
+# The S2 desk research (docs/spikes/s2-desk-research.md) found no high-confidence Python call for them.
 _PENDING = {
-    "woosh": "not installed, spike S2 pending",
-    "stableaudio3": "not installed, spike S2 pending",
-    "soulx": "not installed, spike S2 pending",
+    "woosh": "no adapter yet: Woosh runs in its own PyTorch environment, spike S2 on the Mac decides",
+    "soulx": "no adapter yet: SoulX-Singer needs a reference voice, lyrics and notes, not a text prompt; "
+    "record the humming and use file=",
 }
 
 

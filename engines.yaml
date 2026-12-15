@@ -10,9 +10,13 @@
 # See what is available on this machine: uv run --project engine immerscore doctor
 
 tts:   [voxtral, fake]
-sfx:   [woosh, stableaudio3, library, fake]   # final order decided in spike S2
-music: [stableaudio3, library, fake]          # final order decided in spike S2
-sing:  [soulx, file, fake]                    # final order decided in spike S2
+# Sound, music and singing: order from the S2 desk research (docs/spikes/s2-desk-research.md).
+# Spike S2 on the owner's Mac confirms it (speed, memory, quality on 5 prompts). stableaudio3 is
+# Stable Audio 3 small through mlx-audio (`--extra stableaudio3`): the small-sfx model for sfx and
+# ambiences, small-music for music. woosh and soulx have no adapter yet and are skipped.
+sfx:   [stableaudio3, woosh, library, fake]
+music: [stableaudio3, library, fake]
+sing:  [soulx, file, fake]                    # expect the humming to come from a recording (file=)
 translate: { engine: ollama, model: "TODO" }  # optional; without it, cues need en= for generation
 stt_eval:  { engine: mlx-whisper, model: "mlx-community/whisper-large-v3-turbo" }
 
