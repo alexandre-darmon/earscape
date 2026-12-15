@@ -1,0 +1,27 @@
+# Distribution des voix de l'épisode 0 (PRD, section 12).
+# Les voix "TODO" se choisissent avec :
+#   uv run --project engine immerscore cast stories/ep00-la-crue <NOM> --candidates 4
+
+NARRATOR:
+  display: "Narrateur"
+  engine: voxtral
+  voice: "TODO"
+  style: "posé, chaleureux, proche"
+  spatial: head
+
+BASTIEN:
+  display: "Bastien"
+  engine: voxtral
+  voice: "TODO"
+  style: "homme d'une cinquantaine d'années, voix grave et rocailleuse, fatigué"
+  pos: front-mid
+  room: outdoor-rain
+
+JOUBERT:
+  display: "La mère Joubert"
+  engine: voxtral
+  voice: "TODO"
+  style: "vieille femme, voix douce et inquiète"
+  pos: right-near
+  room: room
+  occluded: true
