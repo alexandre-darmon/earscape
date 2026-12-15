@@ -14,9 +14,6 @@ from pathlib import Path
 EXIT_OK, EXIT_ERRORS, EXIT_USAGE = 0, 1, 2
 
 NOT_YET = {
-    "cast": "M2",
-    "render": "M2 for the plain variant, M3 for the rich variant",
-    "pick": "M2",
     "eval": "M3 for --audio, M5 for --talk",
     "publish": "M4",
 }
@@ -132,7 +129,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.command in NOT_YET:
         print(f"immerscore {args.command}: not implemented yet ({NOT_YET[args.command]})", file=sys.stderr)
         return EXIT_USAGE
-    handler = {"doctor": cmd_doctor, "check": cmd_check, "graph": cmd_graph}[args.command]
+    handler = {
+        "doctor": cmd_doctor,
+        "check": cmd_check,
+        "graph": cmd_graph,
+        "pick": cmd_pick,
+        "cast": cmd_cast,
+        "render": cmd_render,
+    }[args.command]
     return handler(args)
 
 
@@ -217,6 +221,131 @@ def cmd_graph(args: argparse.Namespace) -> int:
     out.write_text(text, encoding="utf-8")
     print(f"wrote {out}")
     return EXIT_OK
+
+
+def _story_and_root(args: argparse.Namespace):
+    """Load the story of a command that writes to the cache. Returns (folder, story, root) or None."""
+    from . import paths
+    from .score.parser import load_story
+
+    folder = _story_folder(args)
+    if folder is None:
+        return None
+    root = paths.find_root(folder)
+    if root is None:
+        print(f"immerscore {args.command}: engines.yaml not found in {folder} or its parents", file=sys.stderr)
+        return None
+    story, findings = load_story(folder)
+    errors = [item for item in findings if item.level == "error"]
+    if errors:
+        print(
+            f"immerscore {args.command}: warning: the story has {_plural(len(errors), 'error')}, run immerscore check",
+            file=sys.stderr,
+        )
+    if not story.front.id:
+        print(f"immerscore {args.command}: the story has no id in its front matter", file=sys.stderr)
+        return None
+    return folder, story, root
+
+
+def _display(path: Path) -> str:
+    """A path relative to the working directory when possible, so printed paths stay short."""
+    try:
+        return str(path.resolve().relative_to(Path.cwd().resolve()))
+    except ValueError:
+        return str(path)
+
+
+def cmd_pick(args: argparse.Namespace) -> int:
+    from .cache import AssetCache
+    from .lock import Lock, LockError, lock_path, pick_take
+    from .plan import KEY_PATTERN
+
+    if not KEY_PATTERN.match(args.asset_key):
+        print(
+            f"immerscore pick: invalid asset key '{args.asset_key}': use the 16-character key shown in review.html",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    if args.take < 1:
+        print(f"immerscore pick: invalid take {args.take}: takes are numbered from 1", file=sys.stderr)
+        return EXIT_USAGE
+    loaded = _story_and_root(args)
+    if loaded is None:
+        return EXIT_USAGE
+    folder, story, root = loaded
+    path = lock_path(root, folder, story.front.id, args.forced)
+    try:
+        lock = Lock.load(path)
+        entry = pick_take(lock, AssetCache(root), args.asset_key, args.take)
+    except LockError as exc:
+        print(f"immerscore pick: {exc}", file=sys.stderr)
+        return EXIT_ERRORS
+    lock.save()
+    scores = entry.get("scores") or {}
+    detail = ", ".join(f"{name} {value}" for name, value in scores.items() if value is not None)
+    print(f"wrote {_display(path)}: {args.asset_key} ({entry.get('ref')}) uses take {args.take}, chosen_by owner")
+    if detail:
+        print(f"pick: take {args.take} scores: {detail}")
+    return EXIT_OK
+
+
+def cmd_cast(args: argparse.Namespace) -> int:
+    from .engines.base import EngineError, EngineRegistry
+    from .generate import GenerationError, cast_voices
+    from .render import RenderError, update_review_casting
+
+    loaded = _story_and_root(args)
+    if loaded is None:
+        return EXIT_USAGE
+    folder, story, root = loaded
+    try:
+        registry = EngineRegistry.from_root(root, args.forced)
+        result = cast_voices(story, root, registry, args.name, args.candidates, args.line, progress=print)
+    except (EngineError, GenerationError) as exc:
+        print(f"immerscore cast: {exc}", file=sys.stderr)
+        return EXIT_ERRORS
+    count = _plural(len(result.candidates), "candidate")
+    print(f'cast {result.name}: {count} with {result.engine}, line: "{result.text}"')
+    for item in result.candidates:
+        state = "cached" if item.cached else "wrote"
+        print(f"{state} {_display(result.folder / item.file)} (voice {item.voice}, {item.duration:.1f} s)")
+    print(f"wrote {_display(result.index)}")
+    try:
+        page = update_review_casting(folder, story, root)
+    except RenderError as exc:
+        print(f"immerscore cast: warning: {exc}", file=sys.stderr)
+        return EXIT_OK
+    print(f"wrote {_display(page)}")
+    print(f"cast: listen to the candidates in the Casting section, then set the voice of {result.name} in cast.yaml")
+    return EXIT_OK
+
+
+def cmd_render(args: argparse.Namespace) -> int:
+    from .render import RenderError, RenderOptions, render_story, variants_of
+
+    folder = _story_folder(args)
+    if folder is None:
+        return EXIT_USAGE
+    if args.takes < 1 or args.cue_takes < 1:
+        print("immerscore render: --takes and --cue-takes must be at least 1", file=sys.stderr)
+        return EXIT_USAGE
+    options = RenderOptions(
+        variants=variants_of(args.variant),
+        only=args.only,
+        takes=args.takes,
+        cue_takes=args.cue_takes,
+        no_generate=args.no_generate,
+        prune=args.prune,
+        strict=args.strict,
+        forced=args.forced,
+    )
+    try:
+        result = render_story(folder, options, say=lambda line: print(line, flush=True))
+    except RenderError as exc:
+        print(f"immerscore render: {exc}", file=sys.stderr)
+        return EXIT_ERRORS
+    return result.exit_code
 
 
 if __name__ == "__main__":

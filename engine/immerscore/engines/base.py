@@ -4,7 +4,19 @@
 or a cast member names one. `immerscore --engine fake` or `IMMERSCORE_ENGINE=fake` replaces every
 engine by `fake`, so CI and development run without any model.
 
-This module imports no audio library, so `immerscore check` stays fast.
+Every engine has the attributes of `Engine` below, `model` included (its model id, part of the asset
+key, or None). Optional attributes, read with getattr by `generate.py`:
+
+- `loads_model` (default True): the RAM guard runs before and after `load()`. False for fake and file.
+- `needs_prompt_en` (default True for sfx, music and sing): the engine needs an English prompt (`en=`).
+- `needs_reference` (default False): the engine clones a recording (`Request.reference`), as Chatterbox.
+- `voices(lang) -> list[str]`: preset voice ids for a language, used by `immerscore cast`.
+
+Speech-to-text engines (kind `stt`) have `transcribe(audio, lang, reference=None) -> str` instead of
+`generate`. `reference` is the script; only the fake engine uses it (it returns it, so CER is 0 in CI).
+
+This module imports no audio library, so `immerscore check` stays fast. Model libraries are imported
+inside `load()`, so importing an engine never needs them; `available()` says what is missing.
 """
 
 from __future__ import annotations
@@ -34,14 +46,16 @@ MODEL_IDS = {
 }
 
 # Implemented engines, imported only when used.
-_FACTORIES = {"fake": "immerscore.engines.fake:FakeEngine"}
+_FACTORIES = {
+    "fake": "immerscore.engines.fake:FakeEngine",
+    "file": "immerscore.engines.file:FileEngine",
+    "voxtral": "immerscore.engines.tts_voxtral:VoxtralEngine",
+    "chatterbox": "immerscore.engines.tts_chatterbox:ChatterboxEngine",
+    "mlx-whisper": "immerscore.engines.stt_mlx_whisper:MlxWhisperEngine",
+}
 
 # Engines that engines.yaml may list before they exist, with the reason they are unavailable.
 _PENDING = {
-    "voxtral": "not implemented yet (M2)",
-    "chatterbox": "not implemented yet (M2)",
-    "file": "not implemented yet (M2)",
-    "mlx-whisper": "not implemented yet (M2)",
     "library": "not implemented yet (M3)",
     "ollama": "not implemented yet (M3)",
     "woosh": "not installed, spike S2 pending",
@@ -80,6 +94,7 @@ class Engine(Protocol):
     kind: str  # one of KINDS
     id: str  # "voxtral", "woosh", "library", "fake", ...
     version: str  # part of the asset key
+    model: str | None  # model id, part of the asset key (None when the engine has no model)
     license: str  # SPDX id or short text, copied into the lock and the manifest
 
     def available(self) -> tuple[bool, str]:
@@ -95,10 +110,48 @@ class Engine(Protocol):
         ...
 
 
+@runtime_checkable
+class SpeechToText(Protocol):
+    """A local transcription engine (kind `stt`), used to score takes (PRD 16.1)."""
+
+    kind: str
+    id: str
+    version: str
+    model: str | None
+    license: str
+
+    def available(self) -> tuple[bool, str]: ...
+
+    def load(self) -> None: ...
+
+    def unload(self) -> None: ...
+
+    def transcribe(self, audio: Audio, lang: str, reference: str | None = None) -> str:
+        """The text heard in 48 kHz audio. `reference` is the script (only the fake engine reads it)."""
+        ...
+
+
+def request_to_dict(request: Request) -> dict[str, Any]:
+    """A request as JSON-ready values, for meta.json."""
+    return {
+        "kind": request.kind,
+        "text": request.text,
+        "prompt": request.prompt,
+        "prompt_en": request.prompt_en,
+        "voice": request.voice,
+        "reference": request.reference,
+        "style": request.style,
+        "duration": request.duration,
+        "lang": request.lang,
+        "params": dict(request.params),
+    }
+
+
 class UnavailableEngine:
     """Stands for an engine listed in engines.yaml that cannot run here. It says why."""
 
     version = "0"
+    model = None
     license = "unknown"
 
     def __init__(self, engine_id: str, kind: str, reason: str):
@@ -170,12 +223,20 @@ class EngineRegistry:
             return [str(item) for item in value]
         raise EngineError(f"engines.yaml: '{kind}' must be a list of engine ids")
 
+    def options(self, kind: str) -> dict[str, Any]:
+        """Settings of a one-engine kind in engines.yaml, for example `{engine: mlx-whisper, model: ...}`."""
+        value = self.config.get(CONFIG_KEYS.get(kind, kind))
+        return dict(value) if isinstance(value, Mapping) else {}
+
     def create(self, engine_id: str, kind: str) -> Engine:
         """An engine instance, or an UnavailableEngine that explains why it cannot run."""
         if engine_id in _FACTORIES:
             module_name, class_name = _FACTORIES[engine_id].split(":")
             engine_class = getattr(importlib.import_module(module_name), class_name)
-            return engine_class(kind)
+            try:
+                return engine_class(kind, self.options(kind))
+            except EngineError as exc:
+                return UnavailableEngine(engine_id, kind, str(exc))
         reason = _PENDING.get(engine_id, "unknown engine id")
         return UnavailableEngine(engine_id, kind, reason)
 

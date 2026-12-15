@@ -61,9 +61,6 @@ def test_options_of_later_commands_are_registered():
 @pytest.mark.parametrize(
     "argv, milestone",
     [
-        (["cast", "s", "BASTIEN"], "M2"),
-        (["render", "s"], "M2"),
-        (["pick", "s", "a3f9c2d17b0e4c55", "1"], "M2"),
         (["eval", "s", "--audio"], "M3"),
         (["publish", "s"], "M4"),
     ],
@@ -71,6 +68,13 @@ def test_options_of_later_commands_are_registered():
 def test_later_commands_exit_with_2(capsys, argv, milestone):
     assert main(argv) == 2
     assert f"not implemented yet ({milestone}" in capsys.readouterr().err
+
+
+def test_render_needs_a_story_folder(capsys, tmp_path):
+    assert main(["render", str(tmp_path / "missing")]) == 2
+    assert "story folder not found" in capsys.readouterr().err
+    assert main(["--engine", "fake", "render", str(tmp_path), "--takes", "0"]) == 2
+    assert "at least 1" in capsys.readouterr().err
 
 
 def test_engine_option_and_environment(monkeypatch, capsys):
