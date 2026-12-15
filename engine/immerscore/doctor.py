@@ -70,7 +70,7 @@ def run(root: Path | None = None, forced: str | None = None) -> list[Item]:
         ("RAM", _ram),
         *((f"extra {module}", partial(_extra, module, extra)) for module, extra in EXTRAS),
         ("models", lambda: _models(config)),
-        ("engines", lambda: _engine_order(config, forced)),
+        ("engines", lambda: _engine_order(config, forced, root)),
         ("SOFA file", lambda: _sofa(root, config)),
         ("API keys", lambda: _api_keys(config)),
     ]
@@ -187,8 +187,10 @@ def _models(config: dict) -> list[Item]:
     return items
 
 
-def _engine_order(config: dict, forced: str | None) -> list[Item]:
-    registry = EngineRegistry(config, forced)
+def _engine_order(config: dict, forced: str | None, root: Path | None = None) -> list[Item]:
+    """The engine each kind uses, and why the others are skipped. `file` is never chosen from the list:
+    it only serves cues with `file=` (docs/decisions.md, "The file engine is never chosen automatically")."""
+    registry = EngineRegistry(config, forced, root)
     items = []
     for kind in AUDIO_KINDS:
         try:
@@ -198,30 +200,38 @@ def _engine_order(config: dict, forced: str | None) -> list[Item]:
             continue
         parts, chosen = [], None
         for engine in engines:
+            if engine.id == "file":
+                parts.append("file (only for cues with file=)")
+                continue
             ok, reason = engine.available()
             parts.append(f"{engine.id} ({'ok' if ok else reason})")
             if ok and chosen is None:
                 chosen = engine.id
         status = "OK" if chosen else "MISSING"
         items.append(Item(status, f"engines {kind}", f"uses {chosen or 'nothing'}; order: {', '.join(parts)}"))
+    items.append(_translate(registry))
     return items
 
 
+def _translate(registry: EngineRegistry) -> Item:
+    """The cue translation engine (optional: without it, cues for sound models need en=)."""
+    if registry.forced:
+        return Item("INFO", "engines translate", f"not used: the {registry.forced} engine needs no English prompt")
+    order = registry.order("translate")
+    if not order:
+        return Item("INFO", "engines translate", "none configured; cues for sound models need en=")
+    engine = registry.create(order[0], "translate")
+    ok, reason = engine.available()
+    if ok:
+        return Item("OK", "engines translate", f"{engine.id}: {reason}")
+    return Item("INFO", "engines translate", f"{engine.id} unavailable: {reason}; cues for sound models need en=")
+
+
 def _sofa(root: Path | None, config: dict) -> Item:
-    spatial = config.get("spatial") if isinstance(config.get("spatial"), dict) else {}
-    mode = spatial.get("mode", "simple")
-    sofa = spatial.get("sofa")
-    if not sofa:
-        return Item("INFO", "SOFA file", f"none chosen yet (PRD 21, Q4); the '{mode}' spatializer is used")
-    if not isinstance(sofa, str):
-        return Item("WARN", "SOFA file", f"spatial.sofa in engines.yaml must be a file name (found {sofa!r})")
-    candidates = [Path(sofa)] if Path(sofa).is_absolute() else []
-    if root is not None:
-        candidates += [paths.cache_dir(root) / "sofa" / sofa, root / sofa]
-    for path in candidates:
-        if path.is_file():
-            return Item("OK", "SOFA file", str(path))
-    return Item("MISSING", "SOFA file", f"{sofa} not found (run immerscore doctor --fetch-assets)")
+    from .hrtf import find_sofa
+
+    status, _, detail = find_sofa(root, config)
+    return Item(status, "SOFA file", detail)
 
 
 def _api_keys(config: dict) -> list[Item]:
@@ -243,9 +253,26 @@ def _api_keys(config: dict) -> list[Item]:
     return items
 
 
-def fetch_assets() -> str:
-    """M0: no HRTF dataset is chosen yet, so there is nothing to download. M3 implements the download."""
-    return (
-        "No HRTF dataset is chosen yet (PRD 21, Q4), so there is nothing to download. "
-        "The simple spatializer needs no file."
-    )
+def fetch_assets(root: Path | None = None, say: Callable[[str], None] = print) -> int:
+    """`doctor --fetch-assets`: download the SOFA file of the hrtf spatializer into .cache/ (hrtf.py).
+
+    Prints the line to put in engines.yaml. Returns the exit code: 0, or 1 when the download or the
+    check fails.
+    """
+    from .hrtf import DATASET, LICENSE, HrtfError, engines_yaml_value
+    from .hrtf import fetch_assets as fetch
+
+    root = root or paths.find_root() or paths.package_root()
+    if root is None:
+        say("fetch-assets: engines.yaml not found in this folder or its parents: run it from the repository")
+        return 1
+    try:
+        path = fetch(root, say=say)
+    except HrtfError as exc:
+        say(f"fetch-assets: {exc}")
+        return 1
+    value = engines_yaml_value(root, path)
+    say(f"fetch-assets: {DATASET}, license {LICENSE} (docs/third-party.md)")
+    say("fetch-assets: to use it, set in engines.yaml:")
+    say(f"  spatial: {{ mode: hrtf, sofa: {value} }}")
+    return 0

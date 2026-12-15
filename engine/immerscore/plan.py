@@ -40,9 +40,15 @@ is the singer's cast name (or the hash of its reference recording). A looped SFX
 true`, so it never shares an asset with a one-shot of the same length. Position, room, volume and
 timing are applied at mix time and are not in the key.
 
-English prompts: `prompt_en` is the cue's `en=`. Translation of cues without `en=` arrives in M3
-(`ollama`); until then a real sound engine refuses a cue without `en=` and the fake engine uses the
-description.
+English prompts (13.4.3): `prompt_en` is part of the key, so it is settled here, at plan time, and only
+for cues whose planned engine needs one (`needs_prompt_en`, true for sound, music and singing models;
+false for fake, file and library). In order: the cue's `en=`; else the `prompt_en` the lock already
+holds for the same description and translation model (`translated_from`, `translated_by`), so keys
+stay stable from one render to the next; else the `translate` engine of engines.yaml (Ollama) translates
+the description, and generate.py stores the result in the lock entry. When translation is not set up or
+Ollama does not answer, the plan warns and the cue keeps no English prompt: that engine then refuses
+it and the render falls back to the next engine of the list (reported). The translation model is
+unloaded at the end of the plan, so only one model is in memory during generation.
 """
 
 from __future__ import annotations
@@ -68,6 +74,12 @@ MAX_ONE_SHOT_SECONDS = 10.0
 SING_SECONDS = 8.0
 KEY_LENGTH = 16
 KEY_PATTERN = re.compile(r"^[0-9a-f]{16}$")
+SOUND_KINDS = ("sfx", "music", "sing")  # engine kinds whose models take English prompts by default
+MIN_FREE_RAM = 0.20  # owner rule (PRD 17.3), also checked around the translation model
+
+# Translations made in this process: (translation model, description) -> English prompt. A render plans
+# more than once (--only, --prune, the manifest), and the lock is written only after generation.
+_TRANSLATED: dict[tuple[str, str], str] = {}
 
 
 class PlanError(RuntimeError):
@@ -96,7 +108,7 @@ class PlannedAsset:
     engine_version: str
     model: str | None
     license: str  # license of the planned engine, or of the file for `file=` (assets/LICENSES.md)
-    source: str  # "generated" or "file"
+    source: str  # "generated", "file" or "library"
     request: Request
     key_fields: dict[str, Any]  # exactly what the key hashes
     ref: str  # first place, written in the lock
@@ -106,6 +118,7 @@ class PlannedAsset:
     max_seconds: float | None = None  # one-shot SFX without dur: longer audio is cut here
     who: str | None = None  # cast name whose voice speaks or sings it
     line: int = 0  # line in story.score.md of the first place
+    translation: dict[str, str] | None = None  # {"from": description, "by": "ollama:<model>"} when translated
 
     @property
     def engine_kind(self) -> str:
@@ -238,15 +251,18 @@ def plan_story(
         missing = sorted(wanted - set(story.nodes))
         if missing:
             raise PlanError(f"unknown node '{missing[0]}'")
-    for node in story.nodes.values():
-        if wanted is not None and node.id not in wanted:
-            continue
-        if isinstance(node, Scene):
-            planner.scene(node)
-        elif isinstance(node, Choice):
-            planner.choice(node)
-        elif isinstance(node, Talk):
-            planner.talk(node)
+    try:
+        for node in story.nodes.values():
+            if wanted is not None and node.id not in wanted:
+                continue
+            if isinstance(node, Scene):
+                planner.scene(node)
+            elif isinstance(node, Choice):
+                planner.choice(node)
+            elif isinstance(node, Talk):
+                planner.talk(node)
+    finally:
+        planner.translator.finish()
     if planner.problems:
         raise PlanError("\n".join(dict.fromkeys(planner.problems)))
     return planner.plan
@@ -270,6 +286,7 @@ class _Planner:
         self._selected: dict[str, Engine] = {}
         self._hashes: dict[Path, str] = {}
         self._licenses: dict[str, str] | None = None
+        self.translator = _Translator(story, registry, self.folder, self.plan.warnings)
 
     # Nodes ----------------------------------------------------------------------------------------------------
 
@@ -418,6 +435,9 @@ class _Planner:
             if engine is None:
                 return
         prompt_en = cue.params.get("en")
+        translation: dict[str, str] | None = None
+        if not prompt_en and prompt and needs_english(engine, engine_kind):
+            prompt_en, translation = self.translator.english(prompt, ref)
         seed = cue.params.get("seed")
         request = Request(
             kind=engine_kind,
@@ -455,6 +475,7 @@ class _Planner:
             max_seconds=max_seconds,
             who=cue.who,
             license_text=license_text,
+            translation=translation,
         )
 
     def first_available(self, engine_kind: str, ref: str) -> Engine | None:
@@ -494,6 +515,7 @@ class _Planner:
         max_seconds: float | None = None,
         who: str | None = None,
         license_text: str | None = None,
+        translation: dict[str, str] | None = None,
     ) -> None:
         key = asset_key(fields)
         asset = self.plan.assets.get(key)
@@ -505,7 +527,7 @@ class _Planner:
                 engine_version=str(engine.version),
                 model=getattr(engine, "model", None),
                 license=license_text or engine.license,
-                source="file" if engine.id == "file" else "generated",
+                source=engine.id if engine.id in ("file", "library") else "generated",
                 request=request,
                 key_fields=fields,
                 ref=use.ref,
@@ -514,6 +536,7 @@ class _Planner:
                 max_seconds=max_seconds,
                 who=who,
                 line=use.line,
+                translation=translation,
             )
             self.plan.assets[key] = asset
         asset.uses.append(use)
@@ -560,3 +583,148 @@ class _Planner:
             return license_text
         self.plan.warnings.append(f"{ref}: assets/{name} has no line in assets/LICENSES.md (license unknown)")
         return "unknown"
+
+
+# English prompts ---------------------------------------------------------------------------------------------
+
+
+def needs_english(engine: Engine, engine_kind: str) -> bool:
+    """True when an available engine wants an English prompt (sound, music and singing models by default)."""
+    if not getattr(engine, "needs_prompt_en", engine_kind in SOUND_KINDS):
+        return False
+    return bool(engine.available()[0])
+
+
+def free_ram_share() -> float:
+    """Share of the system RAM that is free (tests replace it)."""
+    import psutil
+
+    memory = psutil.virtual_memory()
+    return memory.available / memory.total if memory.total else 1.0
+
+
+class _Translator:
+    """English prompts for cue descriptions: the lock first, then the `translate` engine (see the docstring)."""
+
+    def __init__(self, story: Story, registry: EngineRegistry, folder: Path | None, warnings: list[str]):
+        self.story = story
+        self.registry = registry
+        self.folder = folder
+        self.warnings = warnings
+        self.engine: Any = None
+        self.model_id: str | None = None
+        self.unavailable: str | None = None
+        self.used = False
+        self.checked: bool | None = None  # result of available(), asked once
+        self.cached: dict[str, str] | None = None
+        self.missing: list[str] = []
+
+    def english(self, text: str, ref: str) -> tuple[str | None, dict[str, str] | None]:
+        """(English prompt, {"from", "by"}) for a description, or (None, None) when there is no translation.
+
+        The lock and this process's translations are read before the engine is asked whether it runs, so
+        a stopped Ollama never changes the key of a cue already translated.
+        """
+        if not self.setup():
+            self.missing.append(ref)
+            return None, None
+        assert self.model_id is not None
+        translation = {"from": text, "by": self.model_id}
+        known = self.from_lock().get(text) or _TRANSLATED.get((self.model_id, text))
+        if known:
+            return known, translation
+        if not self.ready():
+            self.missing.append(ref)
+            return None, None
+        try:
+            if not self.used:
+                self.ram_guard("before using")
+            # Marked before the request: Ollama may load the model even when the request then fails (a
+            # timeout), and `finish()` must unload it before a sound model loads (one model at a time).
+            self.used = True
+            english = self.engine.translate(text, self.story.front.lang or "fr")
+            self.ram_guard("after loading")
+        except EngineError as exc:
+            self.warnings.append(f"{ref}: translation failed ({exc}); add en= to the cue")
+            return None, None
+        _TRANSLATED[(self.model_id, text)] = english
+        return english, translation
+
+    def setup(self) -> bool:
+        """Create the translate engine of engines.yaml once (no request is made). False when none is set."""
+        if self.engine is not None:
+            return True
+        if self.unavailable is not None:
+            return False
+        try:
+            order = self.registry.order("translate")
+        except EngineError as exc:
+            self.unavailable = str(exc)
+            return False
+        if not order:
+            self.unavailable = "no translate engine in engines.yaml"
+            return False
+        self.engine = self.registry.create(order[0], "translate")
+        self.model_id = f"{self.engine.id}:{getattr(self.engine, 'model', None)}"
+        return True
+
+    def ready(self) -> bool:
+        """Whether the engine can translate now (asked once). False records the reason for the warning."""
+        if self.checked is None:
+            ok, reason = self.engine.available()
+            if ok and not callable(getattr(self.engine, "translate", None)):
+                ok, reason = False, f"engine '{self.engine.id}' cannot translate"
+            self.checked = ok
+            if not ok:
+                self.unavailable = reason
+        return self.checked
+
+    def from_lock(self) -> dict[str, str]:
+        """Description -> English prompt, from the lock entries made with the same translation model."""
+        if self.cached is None:
+            from .lock import Lock, LockError, lock_path
+
+            self.cached = {}
+            root = self.registry.root
+            if root is not None and self.folder is not None and self.story.front.id:
+                try:
+                    lock = Lock.load(lock_path(root, self.folder, self.story.front.id, self.registry.forced))
+                except LockError:
+                    lock = None
+                for entry in lock.assets.values() if lock is not None else []:
+                    english, source = entry.get("prompt_en"), entry.get("translated_from")
+                    if entry.get("translated_by") == self.model_id and english and isinstance(source, str):
+                        self.cached.setdefault(source, str(english))
+        return self.cached
+
+    def ram_guard(self, stage: str) -> None:
+        """Owner rule around the translation model: at least 20% of RAM free, else unload and stop."""
+        share = free_ram_share()
+        if share < MIN_FREE_RAM:
+            self.finish()
+            raise PlanError(
+                f"RAM guard: only {share:.0%} of RAM is free {stage} the translation model ({self.model_id}); "
+                f"the rule is at least {MIN_FREE_RAM:.0%}. Close other apps and run the command again."
+            )
+
+    def finish(self) -> None:
+        """Unload the translation model and report the cues left without an English prompt."""
+        if self.used and self.engine is not None:
+            self.used = False
+            try:
+                self.engine.unload()
+            except Exception as exc:  # noqa: BLE001 (unloading is best effort)
+                self.warnings.append(f"translation engine '{self.engine.id}' failed to unload: {exc}")
+        if self.missing:
+            refs = ", ".join(self.missing[:5]) + (f" and {len(self.missing) - 5} more" if len(self.missing) > 5 else "")
+            self.warnings.append(
+                f"no English prompt for {len(self.missing)} cues ({refs}): translation is off "
+                f"({self.unavailable}). Add en= to these cues; until then their engine refuses them and the "
+                "render falls back to the next engine of engines.yaml"
+            )
+            self.missing = []
+
+
+def clear_translations() -> None:
+    """Forget the translations made in this process (tests)."""
+    _TRANSLATED.clear()

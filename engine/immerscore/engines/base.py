@@ -52,12 +52,12 @@ _FACTORIES = {
     "voxtral": "immerscore.engines.tts_voxtral:VoxtralEngine",
     "chatterbox": "immerscore.engines.tts_chatterbox:ChatterboxEngine",
     "mlx-whisper": "immerscore.engines.stt_mlx_whisper:MlxWhisperEngine",
+    "library": "immerscore.engines.library:LibraryEngine",
+    "ollama": "immerscore.engines.translate_ollama:OllamaTranslateEngine",
 }
 
 # Engines that engines.yaml may list before they exist, with the reason they are unavailable.
 _PENDING = {
-    "library": "not implemented yet (M3)",
-    "ollama": "not implemented yet (M3)",
     "woosh": "not installed, spike S2 pending",
     "stableaudio3": "not installed, spike S2 pending",
     "soulx": "not installed, spike S2 pending",
@@ -201,13 +201,14 @@ def forced_engine(cli_value: str | None, environ: Mapping[str, str] | None = Non
 class EngineRegistry:
     """Creates engines in the order of engines.yaml."""
 
-    def __init__(self, config: Mapping[str, Any] | None = None, forced: str | None = None):
+    def __init__(self, config: Mapping[str, Any] | None = None, forced: str | None = None, root: Path | None = None):
         self.config = dict(config or {})
         self.forced = forced
+        self.root = Path(root) if root is not None else None  # repository root: engines read paths relative to it
 
     @classmethod
     def from_root(cls, root: Path | None, forced: str | None = None) -> EngineRegistry:
-        return cls(load_config(root), forced)
+        return cls(load_config(root), forced, root)
 
     def order(self, kind: str) -> list[str]:
         """Engine ids for a kind, in the order of engines.yaml. `translate` and `stt` hold one engine."""
@@ -228,13 +229,22 @@ class EngineRegistry:
         value = self.config.get(CONFIG_KEYS.get(kind, kind))
         return dict(value) if isinstance(value, Mapping) else {}
 
+    def engine_options(self, engine_id: str, kind: str) -> dict[str, Any]:
+        """Settings given to an engine: the engine's own section of engines.yaml when it has one (for example
+        `library: { path: ... }`), then the kind's settings, plus `root` (the repository root, or None)."""
+        own = self.config.get(engine_id)
+        options = dict(own) if isinstance(own, Mapping) else {}
+        options.update(self.options(kind))
+        options["root"] = self.root
+        return options
+
     def create(self, engine_id: str, kind: str) -> Engine:
         """An engine instance, or an UnavailableEngine that explains why it cannot run."""
         if engine_id in _FACTORIES:
             module_name, class_name = _FACTORIES[engine_id].split(":")
             engine_class = getattr(importlib.import_module(module_name), class_name)
             try:
-                return engine_class(kind, self.options(kind))
+                return engine_class(kind, self.engine_options(engine_id, kind))
             except EngineError as exc:
                 return UnavailableEngine(engine_id, kind, str(exc))
         reason = _PENDING.get(engine_id, "unknown engine id")

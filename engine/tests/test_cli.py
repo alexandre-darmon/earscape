@@ -61,8 +61,8 @@ def test_options_of_later_commands_are_registered():
 @pytest.mark.parametrize(
     "argv, milestone",
     [
-        (["eval", "s", "--audio"], "M3"),
-        (["publish", "s"], "M4"),
+        (["eval", "s", "--talk"], "M5"),
+        (["eval", "s", "--audio", "--talk"], "M5"),
     ],
 )
 def test_later_commands_exit_with_2(capsys, argv, milestone):

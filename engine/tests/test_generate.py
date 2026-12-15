@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import time
 
 import numpy as np
 import pytest
@@ -28,7 +27,6 @@ from .generation_helpers import (
     DummyEngine,
     DummyStt,
     TestRegistry,
-    copy_reference,
     fake_plan,
     write_story,
 )
@@ -58,28 +56,28 @@ def run(plan, registry, lock, root, **options):
     return generate_assets(plan, root=root, registry=registry, lock=lock, **options)
 
 
-def test_fake_render_of_the_reference_story(tmp_path):
-    folder = copy_reference(tmp_path)
+def test_fake_render_of_the_reference_story(reference_render, reference_copy):
+    """The generate stage of the shared reference render (conftest.py), then a second generation on a copy."""
+    folder, root = reference_render.folder, reference_render.root
     plan, registry, lock = fake_plan(folder)
-    started = time.perf_counter()
-    report = generate_assets(plan, root=tmp_path, registry=registry, lock=lock)
-    elapsed = time.perf_counter() - started
-    assert report.ok and report.lock_written
+    report = reference_render.result.report  # render-report.json; a render stops when an asset has no take
+    assert report["lock_written"]
     lines = plan.lines()
     cues = [asset for asset in plan.assets.values() if asset.kind != "line"]
-    assert report.takes_generated == 2 * len(lines) + len(cues)
-    assert report.engines["fake"].generated == len(plan.assets)
-    assert report.stt == {
+    assert report["takes_generated"] == 2 * len(lines) + len(cues)
+    assert report["engines"]["fake"]["generated"] == len(plan.assets)
+    assert report["stt"] == {
         "engine": "fake",
         "model": "fake",
         "transcribed": 2 * len(lines),
         "cached": 0,
-        "compute_seconds": report.stt["compute_seconds"],
+        "compute_seconds": report["stt"]["compute_seconds"],
     }
-    assert report.flagged == [] and report.fallbacks == []
+    assert report["flagged"] == [] and [item for item in report["fallbacks"] if item["stage"] == "generate"] == []
+    elapsed = report["stages"]["generate"]
     assert elapsed < 30, f"fake generation of the reference story took {elapsed:.1f} s"
     # The fake lock goes to the cache, never to the committed story lock.
-    assert lock.path == tmp_path / ".cache" / "immerscore" / "locks" / "ep00-la-crue.lock.json"
+    assert lock.path == root / ".cache" / "immerscore" / "locks" / "ep00-la-crue.lock.json"
     assert not (folder / "score.lock.json").exists()
     data = json.loads(lock.path.read_text(encoding="utf-8"))
     assert set(data["assets"]) == plan.keys()
@@ -95,9 +93,9 @@ def test_fake_render_of_the_reference_story(tmp_path):
         "generated",
     )
     # A second run generates nothing, transcribes nothing and leaves the lock as it is.
-    plan, registry, lock = fake_plan(folder)
-    again = generate_assets(plan, root=tmp_path, registry=registry, lock=lock)
-    assert again.takes_generated == 0 and again.engines["fake"].cached == len(plan.assets)
+    plan, registry, lock = fake_plan(reference_copy / "stories" / "ep00-la-crue")
+    again = generate_assets(plan, root=reference_copy, registry=registry, lock=lock)
+    assert again.ok and again.takes_generated == 0 and again.engines["fake"].cached == len(plan.assets)
     assert again.stt["transcribed"] == 0 and again.stt["cached"] == 2 * len(lines)
     assert again.lock_written is False
 

@@ -51,7 +51,7 @@ from . import paths
 from .cache import META_SCHEMA, AssetCache, write_text, write_wav
 from .engines.base import Engine, EngineError, EngineRegistry, Request, request_to_dict
 from .evals.intelligibility import duration_ratio, line_cer, take_problems
-from .lock import Lock
+from .lock import Lock, lock_source
 from .plan import Plan, PlannedAsset, asset_key, file_hash, key_fields
 from .score.model import Story
 
@@ -423,6 +423,7 @@ class _Run:
             try:
                 _check_prompt(engine, asset)
                 audio = _clean_audio(engine.generate(asset.request, seed), asset)
+                details = _take_details(engine, asset)
             except Exception as exc:  # noqa: BLE001 (a model library can raise anything)
                 failure = (_reason(exc), takes[index:])
                 break
@@ -434,11 +435,12 @@ class _Run:
                 "engine": engine.id,
                 "engine_version": str(engine.version),
                 "model": getattr(engine, "model", None),
-                "license": asset.license if engine.id == asset.engine else engine.license,
+                "license": details.get("license") or (asset.license if engine.id == asset.engine else engine.license),
                 "seconds": round(seconds, 4),
                 "channels": int(audio.shape[1]),
                 "compute_seconds": round(compute, 4),
                 "fallback_from": asset.engine if engine.id != asset.engine else None,
+                **_detail_fields(details),
             }
             meta["compute_seconds"] = round(float(meta.get("compute_seconds") or 0.0) + compute, 4)
             self.cache.write_meta(asset.kind, asset.key, meta)
@@ -613,12 +615,14 @@ def _meta_header(meta: dict[str, Any], asset: PlannedAsset) -> None:
     meta["source"] = asset.source
     meta["request"] = request_to_dict(asset.request)
     meta["key_fields"] = asset.key_fields
+    if asset.translation:
+        meta["translation"] = dict(asset.translation)  # read by `immerscore pick` (lock.pick_take)
     meta.setdefault("compute_seconds", 0.0)
 
 
 def _lock_entry(asset: PlannedAsset, take: int, info: dict[str, Any]) -> dict[str, Any]:
     engine = info.get("engine") or asset.engine
-    return {
+    entry = {
         "kind": asset.kind,
         "ref": asset.ref,
         "engine": engine,
@@ -628,17 +632,41 @@ def _lock_entry(asset: PlannedAsset, take: int, info: dict[str, Any]) -> dict[st
         "scores": info.get("scores") if asset.kind == "line" else None,
         "prompt_en": asset.request.prompt_en,
         "license": info.get("license") or asset.license,
-        "source": "file" if engine == "file" else "generated",
+        "source": lock_source(engine, info),
     }
+    if asset.translation:
+        # The plan reuses this English prompt for the same description and translation model (plan.py).
+        entry["translated_from"] = asset.translation["from"]
+        entry["translated_by"] = asset.translation["by"]
+    return entry
+
+
+def _take_details(engine: Engine, asset: PlannedAsset) -> dict[str, str]:
+    """What an engine says about one take, when it can: the library gives its file, license and source."""
+    describe = getattr(engine, "take_details", None)
+    if not callable(describe):
+        return {}
+    details = describe(asset.request) or {}
+    return {str(name): str(value) for name, value in details.items() if value}
+
+
+def _detail_fields(details: dict[str, str]) -> dict[str, str]:
+    """Fields of a take's meta.json from `_take_details`: `file` (read by the manifest) and `library_source`."""
+    fields = {}
+    if details.get("file"):
+        fields["file"] = details["file"]
+    if details.get("source"):
+        fields["library_source"] = details["source"]
+    return fields
 
 
 def _check_prompt(engine: Engine, asset: PlannedAsset) -> None:
-    """Sound and music models get English prompts (13.4.3). Fake and file engines do not need one."""
+    """Sound and music models get English prompts (13.4.3). Fake, file and library engines do not need one."""
     needs = getattr(engine, "needs_prompt_en", asset.engine_kind in SOUND_KINDS)
     if needs and not asset.request.prompt_en:
         raise GenerationError(
             f"engine '{engine.id}' needs an English prompt: add en=\"...\" to the cue on line {asset.line} of "
-            "story.score.md (cue translation arrives with the ollama engine in M3)"
+            "story.score.md, or set translate.model in engines.yaml and start Ollama"
         )
 
 

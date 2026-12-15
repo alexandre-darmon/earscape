@@ -13,10 +13,7 @@ from pathlib import Path
 
 EXIT_OK, EXIT_ERRORS, EXIT_USAGE = 0, 1, 2
 
-NOT_YET = {
-    "eval": "M3 for --audio, M5 for --talk",
-    "publish": "M4",
-}
+NOT_YET: dict[str, str] = {}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -100,7 +97,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     evaluate.add_argument("story", help="story folder")
     evaluate.add_argument("--audio", action="store_true", help="run the audio evals on the last render")
-    evaluate.add_argument("--talk", action="store_true", help="run the golden set against /api/talk")
+    evaluate.add_argument("--strict", action="store_true", help="exit with code 1 when a blocking eval fails")
+    evaluate.add_argument("--talk", action="store_true", help="run the golden set against /api/talk (M5)")
     evaluate.add_argument("--endpoint", metavar="URL", help="base URL of the web app for --talk")
     evaluate.add_argument("--golden", metavar="FILE", help="golden set (default: stories/<id>/talk-golden.jsonl)")
 
@@ -110,6 +108,14 @@ def build_parser() -> argparse.ArgumentParser:
         description="Publish a rendered story (PRD 13.8).",
     )
     publish.add_argument("story", help="story folder")
+    publish.add_argument(
+        "--dry-run", action="store_true", help="check everything and list the files, upload nothing (no token needed)"
+    )
+    publish.add_argument(
+        "--allow-fake",
+        action="store_true",
+        help="publish a render made with the fake engine, for a rehearsal of the test flow",
+    )
     return parser
 
 
@@ -136,6 +142,8 @@ def main(argv: list[str] | None = None) -> int:
         "pick": cmd_pick,
         "cast": cmd_cast,
         "render": cmd_render,
+        "eval": cmd_eval,
+        "publish": cmd_publish,
     }[args.command]
     return handler(args)
 
@@ -156,8 +164,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     from . import doctor
 
     if args.fetch_assets:
-        print(doctor.fetch_assets())
-        return EXIT_OK
+        return EXIT_ERRORS if doctor.fetch_assets(say=lambda line: print(line, flush=True)) else EXIT_OK
     items = doctor.run(forced=args.forced)
     for item in items:
         print(item.format())
@@ -346,6 +353,44 @@ def cmd_render(args: argparse.Namespace) -> int:
         print(f"immerscore render: {exc}", file=sys.stderr)
         return EXIT_ERRORS
     return result.exit_code
+
+
+def cmd_eval(args: argparse.Namespace) -> int:
+    """`eval --audio`: the audio evals again on the last render (evals/last_render.py). `--talk` is M5."""
+    if args.talk:
+        print("immerscore eval --talk: not implemented yet (M5)", file=sys.stderr)
+        return EXIT_USAGE
+    if not args.audio:
+        print("immerscore eval: give --audio to run the audio evals of the last render", file=sys.stderr)
+        return EXIT_USAGE
+    from .evals.last_render import LastRenderError, evaluate_last_render
+
+    folder = _story_folder(args)
+    if folder is None:
+        return EXIT_USAGE
+    try:
+        run = evaluate_last_render(folder, args.forced, args.strict, say=lambda line: print(line, flush=True))
+    except LastRenderError as exc:
+        print(f"immerscore eval: {exc}", file=sys.stderr)
+        return EXIT_ERRORS
+    return run.exit_code
+
+
+def cmd_publish(args: argparse.Namespace) -> int:
+    """Upload the last render with web/scripts/upload.ts and print the test links (publish.py)."""
+    from .publish import PublishError, publish_story
+
+    folder = _story_folder(args)
+    if folder is None:
+        return EXIT_USAGE
+    try:
+        publish_story(
+            folder, dry_run=args.dry_run, allow_fake=args.allow_fake, say=lambda line: print(line, flush=True)
+        )
+    except PublishError as exc:
+        print(f"immerscore publish: {exc}", file=sys.stderr)
+        return EXIT_ERRORS
+    return EXIT_OK
 
 
 if __name__ == "__main__":

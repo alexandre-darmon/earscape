@@ -163,16 +163,36 @@ def pick_take(lock: Lock, cache: AssetCache, key: str, take: int) -> dict[str, A
     previous = lock.entry(key) or {}
     request = meta.get("request") or {}
     scores = info.get("scores")
+    engine = info.get("engine") or meta.get("engine")
     entry = {
         "kind": previous.get("kind") or meta.get("kind") or kind,
         "ref": previous.get("ref") or meta.get("ref"),
-        "engine": info.get("engine") or meta.get("engine"),
+        "engine": engine,
         "model": info.get("model", meta.get("model")),
         "seed": info.get("seed"),
         "take": take,
         "scores": scores if isinstance(scores, dict) else None,
         "prompt_en": request.get("prompt_en"),
         "license": info.get("license") or meta.get("license"),
-        "source": meta.get("source") or previous.get("source") or "generated",
+        "source": lock_source(str(engine or ""), info),
     }
+    # Where the English prompt came from: the plan reads it back to keep the same key (plan.py).
+    translation = meta.get("translation") if isinstance(meta.get("translation"), dict) else {}
+    for field, name in (("translated_from", "from"), ("translated_by", "by")):
+        value = translation.get(name) or previous.get(field)
+        if value:
+            entry[field] = value
     return lock.set_owner(key, entry)
+
+
+def lock_source(engine: str, info: dict[str, Any]) -> str:
+    """The lock's `source` of a take: `generated`, `file`, or `library:<file> (<source of index.csv>)`.
+
+    `info` is the take's entry in meta.json, where the library engine records its file and source.
+    """
+    if engine == "file":
+        return "file"
+    if engine == "library" and info.get("file"):
+        origin = info.get("library_source")
+        return f"library:{info['file']}" + (f" ({origin})" if origin else "")
+    return "generated"
