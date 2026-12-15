@@ -431,3 +431,195 @@ Reason: `render` stops while a voice is TODO, and TODO voices are exactly when t
 Decision: three rows of PRD 16.1 are added to `AUDIO_EVALS`. Left and right (blocking): each positioned one-shot SFX or SING of the rich variant, outside the head, is rendered alone through the scene's spatializer, room and gain, and the ear of its side must hold more energy; a static cue is judged once, a moving cue on its first and last quarter at the position of that moment; a position within 20 degrees of the middle plane is not judged. Silence gaps (warning): the longest run where both channels of the mastered segment are under -80 dBFS, outside a PAUSE and not counting the tail, must be at most 2.5 s. Loop seam (warning): the spectral jump measured when the loop is made must be under 3 dB. A numpy result in an eval item is turned into a Python value, so a numpy `False` fails its row.
 
 Reason: M3 asks for every eval of 16.1 and the left and right test. Mix intelligibility and speaker consistency need a real STT pass on whole segments and speaker embeddings, so they are not built yet.
+
+## 2026-12-15: Player core in web/lib/player and web/lib/audio
+
+Decision: `web/lib/audio/engine.ts` is the only module that touches Web Audio. The session flow is `PlayerSession` in `web/lib/player/session.ts`: a plain class with no React and no Web Audio that exposes a `view` (the screen to show) and actions (`begin`, `answerHeadphones`, `choose`, `tapOption`, `answer`, `pause`...). It talks to the engine through the `AudioPort` interface, to the server through `PlayerApi`, and uses an injected clock. `createBrowserSession` wires the real pieces for the screens. The view never holds the variant.
+
+Reason: the whole Test 1 session can then be tested in Node with fake audio, fake timers and the real API route handlers, and the screens stay thin.
+
+## 2026-12-15: Crossfades between segment, loop and next scene
+
+Decision: the loop starts 1.5 s before the end of the segment and an equal-power crossfade ends on its last sample. A scene that leads to another scene starts the next segment in the same 1.5 s tail, at full level (its beds are already faded in at render). After a choice or a talk, the loop fades out over 1.5 s while the next segment fades in over 0.5 s. A clip cuts the previous clip with a 0.2 s fade. Each fade has its own gain node so two ramps never overlap on one parameter.
+
+Reason: PRD 11.5 and 11.7 ask the player to crossfade, and the loop is rendered from the scene's beds with a pre-roll, not from the segment's last sample, so a cut would click.
+
+## 2026-12-15: An audio file that cannot be loaded is skipped
+
+Decision: the engine fetches each file with a 20 s timeout and retries once on a network error or a 5xx. When a file still cannot be fetched or decoded, it sends an `error` event (`load_failed` or `decode_failed`, with the file name), the segment or clip is skipped as if it had ended, and the story goes on. Decoded buffers are kept in a cache of at most 128 MB, oldest out first.
+
+Reason: a missing line should not end a test session that took the tester time to start; the event shows the problem in the report. The cache limit keeps iOS Safari from killing the tab.
+
+## 2026-12-15: Pause, interruption and timers
+
+Decision: pause fades the master out over 80 ms then suspends the AudioContext; resume does the reverse, so scheduled times stay aligned. A suspend or `interrupted` state the player did not ask for (call, other app) is an interruption: the screen shows « Reprendre » and the `pause` event has reason `interruption`. Reprompt and idle timers stop while paused and keep their remaining time. Taps are ignored while paused. `decision_ms` is wall clock time from the moment the options are shown, pauses included.
+
+Reason: suspending the context is the simplest way to keep sample-accurate timing across a pause, and a timer that runs during a pause would play a reprompt over silence.
+
+## 2026-12-15: A failed headphone check does not block the session
+
+Decision: the check plays two noise bursts, one per ear, in random order. Two right answers pass. After a wrong answer the listener gets one retry (`retry_pass` when the retry succeeds). After a second wrong answer the screen shows help text (sides swapped, or the sound heard on one side only) and a button to continue anyway; the result `fail` is logged. The listener can replay the current sound. The sound is generated in `engine.ts`, so it needs no file.
+
+Reason: the test is remote and unassisted; blocking would lose the session, while the logged result lets the report set those sessions apart.
+
+## 2026-12-15: Events client and survey posts
+
+Decision: events wait in memory until `/api/session` has answered, then go in batches of at most 100 events and 60 KB, 5 s after the first waiting event, at once at 50 events, at the end of each version, and on `pagehide` or when the page becomes hidden (with `keepalive`). A failed request is retried once after 1 s; a batch that still fails goes back to the front of the queue for the next flush (30 s later), and a batch the server refuses (4xx) is dropped with a console warning. Nothing waits on a send. Each survey answer is posted when it is given; a blank Q5 and an empty Q6 are not sent. The platform category is computed from the user agent in the browser; the user agent is never sent.
+
+Reason: the events are the data of Test 1, so a network drop should delay them, not lose them, while playback must never wait for the network.
+
+## 2026-12-15: Order of the Test 1 session screens
+
+Decision: version 2 starts right after Q2 of version 1, with no screen in between, and the tap on the Q2 answer unlocks audio again. Q8 is asked after Q6 in phase 2 only and names the character of the first talk node. In Test 1 the consent screen has no transcript opt-in and `consent.transcripts` is false. The talk screen offers tap options only until M5; `PlayerSession.talkInput` is the entry point for voice and text.
+
+Reason: the fewest screens that follow PRD 14.5, and M5 can add voice and text without changing the flow.
+
+## 2026-12-15: Mix intelligibility measures whole mastered segments
+
+Decision: for each scene mixed in both variants, the `stt_eval` engine transcribes the whole mastered segment of each variant, and the row compares each transcript with the segment's script: its spoken lines in order, as that variant says them (plain prefixes in plain), normalized like the line CER. The value is the rich CER minus the plain CER, in points; the row is blocking and fails above 5 points. A scene with no spoken line is not judged. Transcripts are cached in `.cache/immerscore/transcripts/`, keyed by the SHA-256 of the segment's encoded file in dist/, the engine and model id, and the language. The model is loaded only when a transcript is missing, behind the 20% free RAM guard, and unloaded at the end of the stage.
+
+Reason: PRD 16.1 asks for the CER gap of the mix, not of single takes. Keying the cache by the published file means a re-run of render or of `eval --audio` never transcribes the same segment twice.
+
+## 2026-12-15: A skipped blocking eval is not a pass
+
+Decision: an eval row has four statuses: pass, fail, error, skipped. A row is skipped either because there is nothing to measure (for example no positioned sound for left and right) or because it could not measure what is there (no engine, a model that does not load, the RAM guard). The second case is "not measured". A blocking row that is not measured makes the result incomplete: `passed` is false, the last line of render and eval reads `blocking evals: SKIPPED (<ids>)`, `--strict` exits 1, eval-report.md lists it under "Skipped" with a sentence that it is not a pass, and the terminal marks it "(blocking, not a pass)". A row with nothing to measure blocks nothing. A skipped warning row is listed but blocks nothing. A blocking row where some items are measured and pass and others are not measured still passes; its summary says how many were not measured.
+
+Reason: the owner asked that a skipped blocking row never pass silently, and a story with no positioned sound must still be able to pass.
+
+## 2026-12-15: Speaker consistency waits for an engine
+
+Decision: the row is a warning, with a threshold of a cosine similarity of at least 0.75 between each take of a voice and the mean of its other chosen takes. No speaker-embedding engine exists yet, so the row is skipped with the reason. An engine is added by registering a factory in `immerscore/evals/speaker.py` (`ENGINES`) and naming it in engines.yaml as `speaker_eval: { engine: <id> }`; the row then loads it behind the RAM guard, embeds the chosen takes and unloads it.
+
+Reason: PRD 16.1 marks the row SHOULD and no engine is chosen; the registry slot lets one be added without changing the report.
+
+## 2026-12-15: `eval <story> --audio` re-reads the files of the last render
+
+Decision: `immerscore eval <story> --audio [--strict]` neither generates nor mixes. It reads `dist/<id>/manifest.json`, decodes and measures every segment, loop and clip (loudness, true peak, clipping, loop seam), rebuilds the timelines from the story and the lock, reuses the transcript cache, and writes eval-report.json and eval-report.md with `source: "eval --audio"` and the time of the new evaluation. Line rows still read the generation scores of the lock. Clip loudness targets are kept by render in `.cache/immerscore/evals/<id>.json`. It refuses with exit 1 when there is no render yet, when the story, the cache or dist/ no longer match the render (changed text, missing take or file), or when the engine setting (`--engine` or `IMMERSCORE_ENGINE`) differs from the render's. It does not update review.html or render-report.json. `--talk` prints that it comes in M5 and exits 2.
+
+Reason: the evals of the published files are the ones that matter, and decoding is far faster than a new render. Values can differ from render by a few hundredths of a LU because the files are AAC.
+
+## 2026-12-15: The test suite renders the reference story once
+
+Decision: `engine/tests/conftest.py` renders the reference story once per test session (`reference_render`) and the small render test story once (`mini_render`). Tests read them and work on a copy of the whole root (`reference_copy`, `mini_copy`) when they change files. The second full render of the reference story is gone: its checks (reuse, no new take, eval passed) run on the small story. The suite went from 149 s to 95 s.
+
+Reason: the owner asked for a suite well under 2 minutes without weaker assertions, and each full render of the reference story costs about 30 s.
+
+## 2026-12-15: Test screens in web/components, one client Player
+
+Decision: `/test/[token]` stays a server component that checks the token and passes `TEST_PHASE`, `STORY_BASE_URL` and `STORY_ID` to one client `<Player>` (`web/components/Player.tsx`). The Player draws the screen of `session.view` with the components of `web/components/screens/`. All French copy is in `web/components/copy.ts` and goes through `fr()` (`web/components/typography.ts`), which turns ' into ’ and puts a non-breaking space before ? ! : ; and inside « ». Space pauses or resumes and 1 to 3 pick an option, through `session.handleKey`. One polite live region announces each screen change.
+
+Reason: the session logic stays in `web/lib/player`, tested in Node, and the copy can be read and changed in one file without touching the components.
+
+## 2026-12-15: The Accueil duration is the longest path of both versions plus 90 seconds
+
+Decision: « environ N minutes » on the Accueil adds the longest path of the plain version, the longest path of the rich version (a talk scene counts all its turns with its longest reply, then its longest outcome) and 90 seconds of screens and questions, then rounds up to the minute (`web/lib/player/duration.ts`). For the reference story it gives 8 minutes.
+
+Reason: a tester should not be surprised by a session longer than announced, and the estimate comes from the manifest, so it follows the story.
+
+## 2026-12-15: One pause overlay, and captions follow the scene on screen
+
+Decision: during a version, both a pause asked by the listener and an interruption by the phone show the same « Reprendre » overlay; only its title changes (« En pause » or « Lecture interrompue »). The rest of the page is inert behind it. The progress line and the captions read `session.progress()`, which now asks the engine for the position of the segment on screen only (`AudioPort.progress(url)`), so a next segment that starts in the tail of the current one no longer makes the captions jump ahead. Captions are off by default and keep a fixed room above the controls, so turning them on moves nothing.
+
+Reason: one way back into the story is simpler on a phone, and the fix removes a caption flash found while checking the screens.
+
+## 2026-12-15: The end-to-end test uses a test-only build flag
+
+Decision: Playwright 1.63.0 runs `web/e2e/session.spec.ts` against `next build` plus `next start` with `NEXT_PUBLIC_E2E=1`, an EVAL token, `STORY_BASE_URL=/dev-story`, `TEST_PHASE=1` and no `DATABASE_URL` (memory store). The flag is read at build time and does two things only: every decoded audio file is cut to 1.2 seconds (`maxBufferSeconds` of the audio engine), and `GET /test/[token]/e2e?session=...` answers with the events, answers and sign-up count of that session. That route answers 404 unless the flag is on, the store is the memory store and the token belongs to an EVAL tester who owns the session. The test plays one whole session (one A/B order), then pause and interruption, a missing story and an unknown token. Locally it uses `/opt/pw-browsers/chromium` when it exists; CI runs `npx playwright install --with-deps chromium` in a new `e2e` job. That Chromium decodes the AAC files of the fake render.
+
+Reason: the story is several minutes long and the test must stay under a minute, and reading the memory store back is the simplest proof that events and answers reached the API. A build made with the flag overwrites `.next` and must never be deployed; `npm run build` without the flag gives the normal build.
+
+## 2026-12-15: Optional answers and the email are skipped with a visible button
+
+Decision: the free text question (Q5) and the listening question (Q6) have « Passer » next to « Continuer », and the email screen has « Non merci » next to « Envoyer ». A skipped question is not posted. The phase 2 consent adds one unticked box about keeping what the listener says, and « J'accepte » never depends on it.
+
+Reason: PRD 14.4 makes these answers optional, and an explicit button is clearer on a phone than an empty field.
+
+## 2026-12-15: Library engine
+
+Decision: the `library` engine reads `library.path` of engines.yaml (relative to the repository root) and its `index.csv` with the columns `file, keywords, license, source`, all four required; keywords are words or short phrases separated by `;` or `,`. A broken index (missing column, missing file, a path outside the folder, an empty license) makes the engine unavailable with the line number. The text matched is the English prompt, then the description when the English prompt matches nothing. Text and keywords are lowercased, accents and punctuation removed, and a final "s" or "x" dropped from words longer than 3 letters. A keyword matches when all its words are in the text and counts its number of words; the best file has the highest sum, then the larger share of its keywords matched, then the first name alphabetically. No match fails the take, so the render falls back to the next engine. Continuous sources are looped or cut to their length with `extend_continuous`; a one-shot keeps its natural length, cut with a 50 ms fade when `dur` is shorter. The seed does not change the choice. The model id is `index-` and 12 characters of the SHA-256 of index.csv, so editing the index chooses again. The file, its license and its source go into the take's meta.json; the lock entry gets the license and `source: "library:<file> (<source>)"`, and the manifest gets `library:<file>` with the license.
+
+Reason: PRD 13.4.2 asks for a keyword search in a CSV index as the fallback when generation fails. A score the owner can compute by hand makes a wrong choice easy to fix in the index.
+
+## 2026-12-15: Engines get their own section of engines.yaml and the repository root
+
+Decision: `engines/base.py` registers `library` and `ollama` and gives each engine its own section of engines.yaml when it has one (`library: { path: ... }`), then the settings of its kind (`translate: { model: ... }`), plus `root`, the repository root that `EngineRegistry.from_root` now keeps.
+
+Reason: the library path is relative to the repository root, and the registry was the only object that knew both the configuration and where it came from.
+
+## 2026-12-15: Cue translation at plan time
+
+Decision: a cue without `en=` whose planned engine is available and needs English (`needs_prompt_en`, true by default for sound, music and singing models; false for fake, file and library) gets its English prompt in the plan, because `prompt_en` is part of the asset key. Order: `en=`; else the `prompt_en` of a lock entry with the same `translated_from` (the description) and `translated_by` (`ollama:<model>`); else the translations already made in this process; else Ollama (`/api/generate`, temperature 0, seed 0, no streaming). generate.py writes `translated_from` and `translated_by` in the lock entry. The lock is read before Ollama is asked whether it runs, so a stopped Ollama never changes a key. When the model is TODO or Ollama does not answer, the plan warns once with the cues concerned and they keep no English prompt: their engine refuses them and the render falls back, as before. Free RAM is checked before the first translation and after it (20% rule), and the model is unloaded (`keep_alive: 0`) at the end of each plan. Local Ollama URLs bypass HTTP proxies.
+
+Reason: PRD 13.4.2 says the translation is cached in the lock and the owner overrides it with `en=`. Stopping a render because translation is off would block the owner before spike S2 picks any model that needs English.
+
+## 2026-12-15: HRTF dataset: SADIE II, KU100, 48 kHz
+
+Decision: `immerscore doctor --fetch-assets` downloads the SADIE II archive of subject D2 (Neumann KU100 dummy head) from the University of York, keeps `D2_48K_24bit_256tap_FIR_SOFA.sofa` (or the member with "48K" in its name) in `.cache/immerscore/hrtf/`, checks it with h5py and by building the HRTF spatializer, and prints `spatial: { mode: hrtf, sofa: <path> }`. A usable file already there is kept. A download with a pinned SHA-256 that differs is refused; no hash is pinned yet, so the download prints its hash. `spatial.mode` stays `simple`. `doctor` reports whether the file named in engines.yaml is there and usable, or whether one is downloaded but unused.
+
+Reason: SADIE II is Apache 2.0, the most permissive of the three candidates (HUTUBS is CC BY 4.0, the MIT KEMAR SOFA terms are less clear), and it is measured at 48 kHz. The build machine's network blocked www.york.ac.uk, so the license page, the URL and the hash could not be checked here; PRD 21 Q4 keeps `simple` until the owner confirms them.
+
+## 2026-12-15: doctor never lists the file engine as the engine of a kind
+
+Decision: `doctor` skips `file` when it names the engine a kind uses and shows it as "file (only for cues with file=)". It also prints the translate engine and why it is unavailable.
+
+Reason: the planner never chooses `file` from a list (decision "The file engine is never chosen automatically"), so `doctor` said `sing` used `file` while renders used `fake`.
+
+## 2026-12-15: immerscore publish
+
+Decision: `immerscore publish <story> [--dry-run] [--allow-fake]` (module `immerscore/publish.py`) refuses when `dist/<id>/` lacks `manifest.json`, `eval-report.json` or `render-report.json`, when they come from different renders, when the manifest's version differs from story.score.md, when a blocking eval failed, crashed or was skipped without being measured in the last evaluation, or when the fake engine is in the render (`--engine fake` in render-report.json, or a `generated:fake` license in the manifest, which a fallback leaves). `--allow-fake` publishes it anyway for a rehearsal of the test flow and prints a warning. Settings come from the environment, then `.env`, then `web/.env.local`, the order of `web/scripts/upload.ts`. `BLOB_READ_WRITE_TOKEN` is required unless `--dry-run`, passed to the script in its environment and masked in its output. The command runs `npx tsx web/scripts/upload.ts --dir dist/<id> --id <id> --version <version> [--dry-run]` from the repository root and shows each line as it comes, then prints `PUBLIC_BASE_URL/test/<token>` per tester of `TEST_TOKENS`, sorted by label, with EVAL labels marked as dry runs.
+
+Reason: PRD 13.8 asks to refuse failed blocking evals, and placeholder audio in a test session would waste a tester. Reading web/.env.local too means the owner keeps one set of settings for `npm run dev` and publish.
+
+## 2026-12-15: The second tap of a double tap is ignored on the screen it opened
+
+Decision: `web/components/tap-guard.ts`, wired in `Player.tsx`, ignores a tap that comes less than 400 ms after the previous tap and less than 40 px away from it when the screen changed in between (a new screen, or the pause overlay opening or closing). A click from the keyboard (`detail` 0) always counts, and two quick taps on the same screen both count. The end-to-end test double taps Q1, « Continuer » of Q5 and Q6, and the first option of a choice.
+
+Reason: in review, one double tap answered Q2 with the value of Q1 (same buttons in the same place), skipped Q6 and then the email (« Passer » and « Non merci » sit where « Continuer » was), and paused the scene after a choice (its large pause button is where the first option was). Q1, Q2 and the email are data for H1 and H2.
+
+## 2026-12-15: Survey answers that the network lost are sent again
+
+Decision: this completes "Events client and survey posts". Answers go through `AnswerOutbox` (`web/lib/player/answers.ts`). An answer that fails twice (network error or 5xx) waits, then goes again with the next answer, 30 seconds later, when the email is sent, and when the page is hidden; survey posts use `keepalive` like events. An answer the server refuses (4xx) is dropped. Each lost answer gives one `error` event `survey_failed` (its message lists the question ids), a refused batch `survey_rejected`. The server replaces an answer sent twice, so a retry never counts twice.
+
+Reason: testers listen on public transport, and a tunnel during Q3 lost the answer that decides H1, leaving only an error event.
+
+## 2026-12-15: The headphone check wakes suspended audio, and a refused resume shows « Reprendre » again
+
+Decision: « Réécouter », the answers and « Réessayer » of the headphone check call `resume()` inside the tap when the system suspended the audio. When `AudioContext.resume()` is refused (iOS during a call), the engine goes back to `interrupted`, so the screen shows « Reprendre » again. `resume()` never rejects; `unlock()` still rejects, so « Commencer » can still report that audio does not work.
+
+Reason: the help text sends the listener to the phone's settings to turn mono audio off, and iOS suspends the page meanwhile; the next sound was scheduled on a suspended context, never heard, and the check failed for the wrong reason. A refused resume left a silent story with the pause button on screen.
+
+## 2026-12-15: A Vercel build refuses the end-to-end test flag
+
+Decision: `web/next.config.ts` stops the build when `NEXT_PUBLIC_E2E=1` and `VERCEL` is set (every Vercel build, previews included). `web/tests/e2e-build.test.ts` checks it, and checks the 404 conditions of the read-back route.
+
+Reason: the flag cuts every audio file to 1.2 seconds and is written into the bundle at build time, so a stray environment variable on Vercel would have shipped it to testers without any error.
+
+## 2026-12-15: A blocking eval passes only when every item is measured
+
+Decision: this replaces the last rule of "A skipped blocking eval is not a pass". A row whose items all pass but where one item or more could not be measured (a talk clip without a loudness target, a segment whose transcription failed, a take without a transcript) is `skipped`, not `pass`. Its summary says how many items were measured and how many were not, with the reason. A blocking row in that state keeps the evals from passing, so `--strict` exits 1 and `publish` refuses. A warning row in that state blocks nothing.
+
+Reason: PRD 6 asks for 100% of blocking evals passing on published renders. A row that passed with one scene not measured let a render be published with that scene never checked.
+
+## 2026-12-15: publish needs an evaluation of the whole story
+
+Decision: `immerscore publish` also refuses when the last evaluation covered one node only (`render --only NODE`: run `immerscore eval <story> --audio`, which measures every file), when it covered fewer variants than the manifest holds, when the manifest does not hold both variants, and when lines or segments were transcribed with the fake engine (render-report.json `stt.engine` or eval-report.json `transcription.engine`). `--allow-fake` allows the fake transcriber like the other fake cases.
+
+Reason: after `render --only`, eval-report.json held the evals of one node while the manifest kept every other scene, so a failing scene of an earlier render could be published. The A/B test plays both variants, and the fake transcriber returns the script, so its CER of 0 measures nothing.
+
+## 2026-12-15: eval --audio checks what each file was mixed from
+
+Decision: render records, for each file it encodes, a short SHA-256 of story.score.md, cast.yaml, engines.yaml and the lock it used, in `.cache/immerscore/evals/<story id>.json` next to the clip targets. `immerscore eval --audio` refuses (exit 1, "render again") when one of these files changed since a file of the manifest was mixed, or when a file has no such record.
+
+Reason: a position, a volume or a pick changes no asset key and no text, so the earlier checks missed it, and the left and right row renders each cue again from the current story. After moving a cue to fix that row, `eval --audio` passed it while the published file still had the old position. A render after such a change reuses every take and every file that did not change.
+
+## 2026-12-15: pick keeps the translation and the origin of a take
+
+Decision: `immerscore pick` keeps `translated_from` and `translated_by` (from the take's meta.json, which now records the translation, or from the previous lock entry), and writes the same `source` as render (`library:<file> (<source>)` for a library sound, `generated` or `file` otherwise) from the take that was picked, not from the planned engine.
+
+Reason: without them, the next plan asked Ollama again for a picked cue; another answer gave another key, and the owner's pick was lost. A take made by a fallback engine was recorded as the planned engine's.
+
+## 2026-12-15: A failed translation still unloads the Ollama model
+
+Decision: the plan marks the translation model as used before each request, so the end of the plan asks Ollama to unload it (`keep_alive: 0`) even when the request failed.
+
+Reason: Ollama can load the model and then time out. The model would stay in memory for 5 minutes while a sound model loads (one model at a time, PRD 13.4.3).
