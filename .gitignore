@@ -1,0 +1,38 @@
+# Generated, never committed (PRD 10.1)
+.cache/
+dist/
+.env
+.env.*
+!.env.example
+web/.env.local
+web/.next/
+web/out/
+node_modules/
+web/next-env.d.ts
+web/test-results/
+web/playwright-report/
+web/public/dev-story/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Audio and model files must never be committed (public repo)
+*.wav
+*.flac
+*.m4a
+*.mp3
+*.aac
+*.ogg
+*.sofa
+*.safetensors
+*.gguf
+
+# OS and editors
+.DS_Store
+.idea/
+.vscode/

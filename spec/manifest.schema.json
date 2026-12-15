@@ -1,0 +1,703 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/alexandre-darmon/earscape/spec/manifest.schema.json",
+  "title": "Earscape story manifest",
+  "description": "Written by immerscore render (PRD 13.7), read by the web player (PRD 14). URLs are relative to the manifest. Times and durations are in seconds.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "story",
+    "start",
+    "flags",
+    "variants",
+    "cast",
+    "nodes",
+    "licenses"
+  ],
+  "properties": {
+    "schema": {
+      "const": "earscape.manifest/1"
+    },
+    "story": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "lang",
+        "version",
+        "rendered_at"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "lang": {
+          "type": "string",
+          "minLength": 2
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.-]+)?$"
+        },
+        "rendered_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "start": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+    },
+    "flags": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]*$"
+      },
+      "uniqueItems": true
+    },
+    "variants": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/variant"
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "cast": {
+      "type": "object",
+      "description": "Display names, for captions",
+      "propertyNames": {
+        "pattern": "^[A-Z][A-Z0-9_]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "display"
+        ],
+        "properties": {
+          "display": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "nodes": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+      },
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/scene"
+          },
+          {
+            "$ref": "#/$defs/choice"
+          },
+          {
+            "$ref": "#/$defs/talk"
+          }
+        ]
+      }
+    },
+    "licenses": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "asset",
+          "kind",
+          "source",
+          "license"
+        ],
+        "properties": {
+          "asset": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{16}$"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "description": "generated:<engine>, file:<path> or library:<file>"
+          },
+          "license": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "variant": {
+      "enum": [
+        "plain",
+        "rich"
+      ]
+    },
+    "audioRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "src",
+        "duration"
+      ],
+      "properties": {
+        "src": {
+          "type": "string",
+          "minLength": 1,
+          "description": "File name relative to the manifest, with a content hash"
+        },
+        "duration": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "variantAudio": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "description": "One entry per rendered variant",
+      "properties": {
+        "plain": {
+          "$ref": "#/$defs/audioRef"
+        },
+        "rich": {
+          "$ref": "#/$defs/audioRef"
+        }
+      }
+    },
+    "richOnlyAudio": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rich"
+      ],
+      "description": "Loops exist only in the rich variant (PRD 13.5.5)",
+      "properties": {
+        "rich": {
+          "$ref": "#/$defs/audioRef"
+        }
+      }
+    },
+    "caption": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "d",
+        "who",
+        "text"
+      ],
+      "properties": {
+        "t": {
+          "type": "number",
+          "minimum": 0
+        },
+        "d": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "who": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]*$"
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "clip": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "text",
+        "audio"
+      ],
+      "description": "A pre-rendered spoken clip played over the loop: reply, filler, reprompt",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "audio": {
+          "$ref": "#/$defs/variantAudio"
+        }
+      }
+    },
+    "transition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "to",
+        "if"
+      ],
+      "properties": {
+        "to": {
+          "type": "string",
+          "description": "Node id or END"
+        },
+        "if": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Expression of PRD 11.10, or null for always true"
+        }
+      }
+    },
+    "scene": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "audio",
+        "captions",
+        "set",
+        "unset",
+        "next"
+      ],
+      "properties": {
+        "type": {
+          "const": "scene"
+        },
+        "audio": {
+          "$ref": "#/$defs/variantAudio"
+        },
+        "loop": {
+          "$ref": "#/$defs/richOnlyAudio",
+          "description": "Present when the scene is followed by a choice or a talk node and the rich variant is rendered"
+        },
+        "captions": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "plain": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/caption"
+              }
+            },
+            "rich": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/caption"
+              }
+            }
+          }
+        },
+        "set": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "uniqueItems": true
+        },
+        "unset": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "uniqueItems": true
+        },
+        "next": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/transition"
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "choice": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "prompt",
+        "reprompt",
+        "options"
+      ],
+      "properties": {
+        "type": {
+          "const": "choice"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "bed": {
+          "$ref": "#/$defs/richOnlyAudio",
+          "description": "The loop of the preceding scene"
+        },
+        "reprompt": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "after",
+                "who",
+                "text",
+                "audio"
+              ],
+              "properties": {
+                "after": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "who": {
+                  "type": "string",
+                  "pattern": "^[A-Z][A-Z0-9_]*$"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "audio": {
+                  "$ref": "#/$defs/variantAudio"
+                }
+              }
+            }
+          ]
+        },
+        "options": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "label",
+              "to",
+              "set",
+              "unset",
+              "if"
+            ],
+            "properties": {
+              "label": {
+                "type": "string",
+                "maxLength": 60
+              },
+              "to": {
+                "type": "string"
+              },
+              "set": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]*$"
+                },
+                "uniqueItems": true
+              },
+              "unset": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]*$"
+                },
+                "uniqueItems": true
+              },
+              "if": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Expression of PRD 11.10, or null for always true"
+              }
+            }
+          }
+        }
+      }
+    },
+    "intent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "description",
+        "examples",
+        "reply",
+        "requires",
+        "else",
+        "set",
+        "unset",
+        "outcome",
+        "critical"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "description": {
+          "type": "string"
+        },
+        "examples": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 2,
+          "maxItems": 5
+        },
+        "reply": {
+          "type": "string"
+        },
+        "requires": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Expression of PRD 11.10, or null for always true"
+        },
+        "else": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Intent id used when requires is false. Null when requires is null. When requires is set and the author gave no else, the engine writes off_topic"
+        },
+        "set": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "uniqueItems": true
+        },
+        "unset": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "uniqueItems": true
+        },
+        "outcome": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "enum": [
+                "success",
+                "partial",
+                "failure"
+              ]
+            }
+          ]
+        },
+        "critical": {
+          "type": "boolean"
+        }
+      }
+    },
+    "talk": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "character",
+        "goal",
+        "hidden_need",
+        "max_turns",
+        "intents",
+        "replies",
+        "off_topic_reply",
+        "thinking",
+        "not_understood",
+        "idle",
+        "end_rules",
+        "outcomes",
+        "tap_options",
+        "debrief"
+      ],
+      "properties": {
+        "type": {
+          "const": "talk"
+        },
+        "character": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]*$"
+        },
+        "goal": {
+          "type": "string"
+        },
+        "hidden_need": {
+          "type": "string",
+          "description": "Visible to anyone who opens the manifest. Acceptable for tests (PRD 21, Q7)"
+        },
+        "max_turns": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
+        },
+        "bed": {
+          "$ref": "#/$defs/richOnlyAudio",
+          "description": "The loop of the preceding scene"
+        },
+        "intents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/intent"
+          },
+          "minItems": 3,
+          "maxItems": 8
+        },
+        "replies": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/clip"
+          }
+        },
+        "off_topic_reply": {
+          "type": "string"
+        },
+        "thinking": {
+          "$ref": "#/$defs/clip"
+        },
+        "not_understood": {
+          "$ref": "#/$defs/clip"
+        },
+        "idle": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "text",
+                "after",
+                "audio"
+              ],
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "after": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "audio": {
+                  "$ref": "#/$defs/variantAudio"
+                }
+              }
+            }
+          ]
+        },
+        "end_rules": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "if",
+              "outcome"
+            ],
+            "properties": {
+              "if": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Expression of PRD 11.10, or null for always true"
+              },
+              "outcome": {
+                "enum": [
+                  "success",
+                  "partial",
+                  "failure"
+                ]
+              }
+            }
+          }
+        },
+        "outcomes": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "success": {
+              "type": "string"
+            },
+            "partial": {
+              "type": "string"
+            },
+            "failure": {
+              "type": "string"
+            }
+          }
+        },
+        "tap_options": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "label",
+              "intent",
+              "if"
+            ],
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "intent": {
+                "type": "string"
+              },
+              "if": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Expression of PRD 11.10, or null for always true"
+              }
+            }
+          }
+        },
+        "debrief": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "success": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "partial": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "failure": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,23 @@
+# Engine order per kind (PRD 13.4). The first available engine is used,
+# unless a cue or a cast member names one. A failed generation falls back
+# to the next engine in the list. `fake` runs everywhere, without any model.
+#
+# Force the fake engine for every kind (CI and development):
+#   uv run --project engine immerscore --engine fake render stories/ep00-la-crue
+# or set IMMERSCORE_ENGINE=fake.
+
+tts:   [voxtral, fake]
+sfx:   [woosh, stableaudio3, library, fake]   # final order decided in spike S2
+music: [stableaudio3, library, fake]          # final order decided in spike S2
+sing:  [soulx, file, fake]                    # final order decided in spike S2
+translate: { engine: ollama, model: "TODO" }  # optional; without it, cues need en= for generation
+stt_eval:  { engine: mlx-whisper, model: "mlx-community/whisper-large-v3-turbo" }
+
+# Spatializer (PRD 13.5.2). `simple` until an HRTF dataset with a suitable
+# license is chosen (PRD 21, Q4). `hrtf` needs `sofa`, fetched with
+# `immerscore doctor --fetch-assets` into .cache/.
+spatial: { mode: simple, sofa: null }
+
+# Local folder of CC0 sounds for the `library` engine, with an index.csv
+# (columns: file, keywords, license, source). Null: the engine is unavailable.
+library: { path: null }
