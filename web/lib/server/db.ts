@@ -9,7 +9,8 @@
  *
  * Both stores apply the same rules: the A/B order follows `orderRule` below, `headphone_check` and
  * `consent` events update the session, a survey answer or a signup sent twice replaces the first
- * one, and a transcript is kept only when the session opted in.
+ * one, a transcript is kept only when the session opted in, and each /api/talk call is one
+ * `talk_call` event, which the rate limits of PRD 14.7 count (`reserveTalkCall`).
  *
  * A/B order (PRD 14.5), `orderRule`:
  * - A tester who already has a session keeps the order of their first session: after a reload
@@ -58,6 +59,29 @@ export interface TranscriptInput {
   intent: string;
 }
 
+/** Rate limits of one /api/talk call (PRD 14.7). */
+export interface TalkCallLimits {
+  /** Calls allowed in one session. */
+  perSession: number;
+  /** Calls allowed in any 60 seconds. */
+  perMinute: number;
+  /** True for EVAL testers: the call is recorded but never refused. */
+  exempt: boolean;
+  /** Server clock of the call. */
+  now: Date;
+}
+
+export type TalkCallReservation =
+  | { ok: true; id: string }
+  | { ok: false; limit: "session" | "minute"; retryAfterSeconds: number | null };
+
+export const RATE_WINDOW_MS = 60_000;
+
+/** Seconds until the oldest call of the last minute leaves the window, at least 1. */
+export function retryAfterSeconds(oldest: Date, now: Date): number {
+  return Math.max(1, Math.ceil((oldest.getTime() + RATE_WINDOW_MS - now.getTime()) / 1000));
+}
+
 export interface Store {
   readonly kind: "postgres" | "memory";
   /** Create a session. The order follows the A/B rule of this file's header unless `abOrder` is given. */
@@ -71,6 +95,13 @@ export interface Store {
   saveSignup(sessionId: string, email: string): Promise<void>;
   /** Store a talk transcript (M5). Returns false, and stores nothing, without the opt-in. */
   saveTranscript(sessionId: string, transcript: TranscriptInput): Promise<boolean>;
+  /**
+   * Count the session's earlier `talk_call` events and, when the limits allow one more call, record
+   * a new one with `data` and return its id. Two calls of one session never pass the count together.
+   */
+  reserveTalkCall(sessionId: string, call: { node: string; data: Record<string, unknown> }, limits: TalkCallLimits): Promise<TalkCallReservation>;
+  /** Replace the data of a `talk_call` event of this session once the call is answered. */
+  finishTalkCall(sessionId: string, id: string, data: Record<string, unknown>): Promise<void>;
   /** Everything the report needs, for sessions created at or after `since`. Signups come without email. */
   readReportRows(options?: { since?: Date | null }): Promise<ReportRows>;
 }
@@ -95,9 +126,11 @@ function sessionUpdateFrom(events: EventInput[]): SessionUpdate {
 // MemoryStore
 // ---------------------------------------------------------------------------------------------
 
-interface StoredEvent extends EventInput {
+interface StoredEvent extends Omit<EventInput, "t_client"> {
   id: number;
   session_id: string;
+  /** Null for events the server writes (talk_call). */
+  t_client: number | null;
   t_server: Date;
 }
 
@@ -179,6 +212,40 @@ export class MemoryStore implements Store {
     return true;
   }
 
+  async reserveTalkCall(
+    sessionId: string,
+    call: { node: string; data: Record<string, unknown> },
+    limits: TalkCallLimits,
+  ): Promise<TalkCallReservation> {
+    this.requireSession(sessionId);
+    // Counted and inserted without an await in between, so two calls never pass the count together.
+    const since = limits.now.getTime() - RATE_WINDOW_MS;
+    const calls = this.events.filter((row) => row.session_id === sessionId && row.type === "talk_call");
+    const recent = calls.filter((row) => row.t_server.getTime() > since);
+    if (!limits.exempt && calls.length >= limits.perSession) return { ok: false, limit: "session", retryAfterSeconds: null };
+    if (!limits.exempt && recent.length >= limits.perMinute) {
+      const oldest = recent.reduce((first, row) => (row.t_server < first ? row.t_server : first), limits.now);
+      return { ok: false, limit: "minute", retryAfterSeconds: retryAfterSeconds(oldest, limits.now) };
+    }
+    const id = this.nextEventId++;
+    this.events.push({
+      id,
+      session_id: sessionId,
+      t_client: null,
+      t_server: limits.now,
+      type: "talk_call",
+      variant: null,
+      node: call.node,
+      data: structuredClone(call.data),
+    });
+    return { ok: true, id: String(id) };
+  }
+
+  async finishTalkCall(sessionId: string, id: string, data: Record<string, unknown>): Promise<void> {
+    const row = this.events.find((event) => String(event.id) === id && event.session_id === sessionId && event.type === "talk_call");
+    if (row !== undefined) row.data = structuredClone(data);
+  }
+
   async readReportRows(options: { since?: Date | null } = {}): Promise<ReportRows> {
     const since = options.since ?? null;
     const sessions = [...this.sessions.values()].filter((row) => since === null || row.created_at >= since);
@@ -189,7 +256,7 @@ export class MemoryStore implements Store {
         .filter((row) => ids.has(row.session_id))
         .map((row) => ({
           session_id: row.session_id,
-          t_client: new Date(row.t_client),
+          t_client: row.t_client === null ? null : new Date(row.t_client),
           t_server: row.t_server,
           type: row.type,
           variant: row.variant,
@@ -228,6 +295,8 @@ export class MemoryStore implements Store {
 
 /** Advisory lock key that serializes session creation, so two testers never get the same count. */
 const SESSION_LOCK_KEY = 4_401_701;
+/** First half of the advisory lock (two 32-bit keys) that serializes the /api/talk calls of one session. */
+const TALK_LOCK_KEY = 4_401_702;
 
 type Sql = NeonQueryFunction<false, false>;
 type Row = Record<string, unknown>;
@@ -337,6 +406,48 @@ export class PgStore implements Store {
       from sessions where id = ${sessionId}::uuid and consent_transcripts
       returning 1 as stored`;
     return rows.length === 1;
+  }
+
+  async reserveTalkCall(
+    sessionId: string,
+    call: { node: string; data: Record<string, unknown> },
+    limits: TalkCallLimits,
+  ): Promise<TalkCallReservation> {
+    const sql = this.sql;
+    const now = limits.now.toISOString();
+    const since = new Date(limits.now.getTime() - RATE_WINDOW_MS).toISOString();
+    const data = JSON.stringify(call.data);
+    const insert = limits.exempt
+      ? sql`insert into events (session_id, t_server, type, node, data)
+            values (${sessionId}::uuid, ${now}::timestamptz, 'talk_call', ${call.node}, ${data}::jsonb)
+            returning id`
+      : sql`insert into events (session_id, t_server, type, node, data)
+            select ${sessionId}::uuid, ${now}::timestamptz, 'talk_call', ${call.node}, ${data}::jsonb
+            where (select count(*) from events where session_id = ${sessionId}::uuid and type = 'talk_call') < ${limits.perSession}
+              and (select count(*) from events where session_id = ${sessionId}::uuid and type = 'talk_call'
+                   and t_server > ${since}::timestamptz) < ${limits.perMinute}
+            returning id`;
+    // The lock (one per session) is held until the transaction commits, so two calls of one session
+    // count one after the other.
+    const [, counts, inserted] = await sql.transaction([
+      sql`select pg_advisory_xact_lock(${TALK_LOCK_KEY}::int, hashtext(${sessionId}))`,
+      sql`select count(*)::int as total,
+                 count(*) filter (where t_server > ${since}::timestamptz)::int as recent,
+                 min(t_server) filter (where t_server > ${since}::timestamptz) as oldest
+          from events where session_id = ${sessionId}::uuid and type = 'talk_call'`,
+      insert,
+    ]);
+    const row = inserted?.[0];
+    if (row !== undefined) return { ok: true, id: String(row.id) };
+    const count = counts?.[0] ?? {};
+    if (Number(count.total) >= limits.perSession) return { ok: false, limit: "session", retryAfterSeconds: null };
+    const oldest = count.oldest === null || count.oldest === undefined ? limits.now : toDate(count.oldest);
+    return { ok: false, limit: "minute", retryAfterSeconds: retryAfterSeconds(oldest, limits.now) };
+  }
+
+  async finishTalkCall(sessionId: string, id: string, data: Record<string, unknown>): Promise<void> {
+    await this.sql`update events set data = ${JSON.stringify(data)}::jsonb
+      where id = ${id}::bigint and session_id = ${sessionId}::uuid and type = 'talk_call'`;
   }
 
   async readReportRows(options: { since?: Date | null } = {}): Promise<ReportRows> {

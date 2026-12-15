@@ -46,6 +46,10 @@ create table if not exists events (
 
 create index if not exists events_session_id on events (session_id, id);
 
+-- Each /api/talk call is one 'talk_call' event (numbers and ids only, never what was said). The rate
+-- limits of PRD 14.7 (30 per session, 6 per minute) count them with this index.
+create index if not exists events_talk_calls on events (session_id, t_server) where type = 'talk_call';
+
 -- variant is null for the final questions (Q3 to Q6 and Q8). Q7, the email, is in signups.
 -- One answer per question and variant: sending it again replaces it.
 create table if not exists surveys (
@@ -63,7 +67,9 @@ create table if not exists signups (
   session_id uuid        not null unique references sessions (id) on delete cascade
 );
 
--- Written only when sessions.consent_transcripts is true (PRD 17.4). Used from M5.
+-- Written by /api/talk only in phase 2 (TEST_PHASE=2) and when sessions.consent_transcripts is true
+-- (PRD 17.4): the transcript or the typed text, and the intent the server answered (before the player
+-- applies requires and else).
 create table if not exists transcripts (
   session_id uuid        not null references sessions (id) on delete cascade,
   node       text        not null,

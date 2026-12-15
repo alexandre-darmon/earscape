@@ -8,6 +8,8 @@
  *   413 body_too_large    the body is over the route's limit
  *   400 invalid_body      the body is not JSON, holds text Postgres cannot store, is nested too deep, or does
  *                         not match the contract (lib/server/contract.ts)
+ *   429 rate_limited      /api/talk only: too many calls (PRD 14.7)
+ *   503 story_unavailable /api/talk only: the published manifest could not be loaded
  *   500 server_error      anything else (logged with the route name and the error message only)
  *
  * Privacy: request bodies are never logged, and nothing reads the IP address or the user agent.
@@ -56,8 +58,8 @@ export async function requireSession(request: Request, store: Store, tester: str
   return session;
 }
 
-/** Read the body as JSON, stopping as soon as it is larger than `maxBytes`. */
-export async function readJson(request: Request, maxBytes: number): Promise<unknown> {
+/** Read the raw body, stopping as soon as it is larger than `maxBytes`. */
+export async function readBytes(request: Request, maxBytes: number): Promise<Buffer> {
   const declared = Number(request.headers.get("content-length") ?? "0");
   if (declared > maxBytes) throw new ApiError(413, "body_too_large", `body is over ${maxBytes} bytes`);
 
@@ -76,8 +78,12 @@ export async function readJson(request: Request, maxBytes: number): Promise<unkn
       chunks.push(value);
     }
   }
+  return Buffer.concat(chunks);
+}
 
-  const text = new TextDecoder().decode(Buffer.concat(chunks));
+/** Read the body as JSON, stopping as soon as it is larger than `maxBytes`. */
+export async function readJson(request: Request, maxBytes: number): Promise<unknown> {
+  const text = new TextDecoder().decode(await readBytes(request, maxBytes));
   let value: unknown;
   try {
     value = JSON.parse(text) as unknown;
@@ -118,6 +124,7 @@ export interface ApiContext {
   tester: string;
   /** Null on routes that do not need a session (/api/session). */
   session: SessionRow | null;
+  /** The parsed JSON body; undefined when the route reads its body itself (`body: "raw"`). */
   body: unknown;
 }
 
@@ -126,6 +133,8 @@ export interface ApiOptions {
   name: string;
   maxBytes: number;
   needsSession: boolean;
+  /** "json" (default): the body is read and parsed before the handler. "raw": the handler reads it (multipart). */
+  body?: "json" | "raw";
 }
 
 /** Wrap a route handler with the token, session and body checks, and uniform JSON errors. */
@@ -135,7 +144,7 @@ export function apiRoute(options: ApiOptions, handler: (context: ApiContext) => 
       const tester = requireTester(request);
       const store = getStore();
       const session = options.needsSession ? await requireSession(request, store, tester) : null;
-      const body = await readJson(request, options.maxBytes);
+      const body = options.body === "raw" ? undefined : await readJson(request, options.maxBytes);
       return await handler({ request, store, tester, session, body });
     } catch (error) {
       if (error instanceof ApiError) return jsonError(error.status, error.code, error.message);

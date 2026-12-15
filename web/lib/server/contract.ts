@@ -385,3 +385,165 @@ export function parseSignupBody(body: unknown): Parsed<{ email: string }> {
   if (!EMAIL.test(email)) return fail("email is not a valid address");
   return ok({ email });
 }
+
+// ---------------------------------------------------------------------------------------------
+// POST /api/talk (M5, PRD 14.6, 14.7, 15)
+// ---------------------------------------------------------------------------------------------
+//
+// One talk input (voice or typed text) mapped to an intent of the talk node. The server only
+// classifies: the player applies the turn algorithm (lib/runtime/talk.ts), `requires` and `else`
+// included. The talk definition (intents, replies, character, hidden need) comes from the published
+// manifest on the server, never from the request.
+//
+// Request: multipart form data (FormData), with the usual headers x-earscape-token and
+// x-earscape-session. Do not set Content-Type yourself: fetch adds the multipart boundary.
+//   meta   JSON text of TalkMeta (required)
+//   audio  a WAV file: PCM 16-bit, 16,000 Hz, mono, at most 25 seconds (voice input)
+//   text   what the listener typed, at most 500 characters (text input)
+// Exactly one of `audio` and `text`. The whole body is at most TALK_MAX_BODY_BYTES.
+//
+//   const form = new FormData();
+//   form.set("meta", JSON.stringify(meta));
+//   form.set("audio", new Blob([wavBytes], { type: "audio/wav" }), "speech.wav");   // or form.set("text", typed)
+//   const response = await fetch("/api/talk", { method: "POST", headers: { "x-earscape-token": token, "x-earscape-session": sessionId }, body: form });
+//
+// Answers:
+//   200 TalkResponse. When `fallback` is true, `intent` is null: show the tap options for this turn
+//       and log `talk_fallback` (PRD 14.6). Otherwise pass `intent` to StoryRuntime.talkInput with
+//       mode "voice" or "text"; it may be "not_understood" or "off_topic".
+//   400 invalid_body       the form, the meta or the audio does not match this contract, or the node
+//                          is not a talk node of the published story
+//   401 invalid_token, 403 invalid_session, 413 body_too_large (as on every route)
+//   429 rate_limited       TalkRateLimitError: 30 calls per session, 6 per minute (Retry-After header
+//                          for the minute limit). Testers whose label starts with EVAL are exempt.
+//   503 story_unavailable  the server could not load the published manifest
+//   500 server_error
+// The player treats every answer but a 200 without `fallback` as a fallback (PRD 14.6), and gives
+// up after 6 seconds on its side.
+
+/** Typed text, in characters (after trimming). */
+export const TALK_MAX_TEXT_CHARS = 500;
+/** Voice input: WAV, PCM 16-bit, mono, at this sample rate. */
+export const TALK_AUDIO_SAMPLE_RATE = 16_000;
+export const TALK_MAX_AUDIO_SECONDS = 25;
+/** Whole multipart body: 25 s of audio is 800,044 bytes, plus the meta. */
+export const TALK_MAX_BODY_BYTES = 1_000_000;
+/** Length of the meta field, in characters. */
+export const TALK_MAX_META_CHARS = 16_000;
+export const TALK_MAX_HISTORY = 10;
+/** One previous input in the history (a transcript can be longer than a typed text). */
+export const TALK_MAX_HISTORY_INPUT_CHARS = 1000;
+/** Rate limits of PRD 14.7, counted per session. */
+export const TALK_CALLS_PER_SESSION = 30;
+export const TALK_CALLS_PER_MINUTE = 6;
+
+/** One earlier input of this talk and what the character answered. */
+export interface TalkHistoryItem {
+  /** What the listener said (the transcript the server returned), typed, or the label of the tap option. */
+  input: string;
+  /** The reply id played (TalkStep.reply of lib/runtime/talk.ts), or "not_understood". */
+  reply: string;
+}
+
+/** The `meta` field of POST /api/talk. */
+export interface TalkMeta {
+  /** STORY_ID of the story being played. */
+  story_id: string;
+  /** Id of the talk node, for example "bastien". */
+  node: string;
+  /** Turns already counted in this talk (StoryRuntime.snapshot().turn), from 0 to max_turns - 1. */
+  turn: number;
+  /** Flags that are true now (StoryRuntime.snapshot().flags). */
+  flags: string[];
+  /** Earlier inputs of this talk, oldest first, at most TALK_MAX_HISTORY. */
+  history: TalkHistoryItem[];
+}
+
+/**
+ * Why the answer is not a plain classification.
+ *   too_short       intent not_understood: fewer than 2 words (or under 0.25 s of audio)
+ *   stt_failed      intent not_understood: the transcription failed or took more than 8 s
+ *   not_configured  fallback: an API key or a model id is missing on the server
+ *   llm_failed      fallback: the classifier failed, took more than 6 s, or answered something unreadable
+ */
+export const TALK_REASONS = ["too_short", "stt_failed", "not_configured", "llm_failed"] as const;
+export type TalkReason = (typeof TALK_REASONS)[number];
+
+/** Guards of PRD 15.3 that changed the classifier's answer. */
+export const TALK_GUARDS = ["unknown_intent", "quote_not_found", "low_confidence"] as const;
+export type TalkGuard = (typeof TALK_GUARDS)[number];
+
+/** Classifier tokens of one call, for the cost estimate of the talk eval (PRD 16.2). */
+export interface TalkUsage {
+  model: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+}
+
+/** The 200 answer of POST /api/talk (PRD 14.7). */
+export interface TalkResponse {
+  /** What was understood: the transcription, or the typed text. Empty when nothing was transcribed. */
+  transcript: string;
+  /** An intent id of the talk, "off_topic" or "not_understood". Null only when `fallback` is true. */
+  intent: string | null;
+  /** 0 to 1, after the guards. 0 for not_understood and fallback. */
+  confidence: number;
+  /** The listener's words that justify the intent, as the classifier quoted them. */
+  quote: string;
+  /**
+   * Milliseconds on the server: the transcription, the classifier, and the whole request until the
+   * answer was known (the last database writes excluded). `stt` is null when nothing was sent to the
+   * transcription API (text input), `llm` when the classifier was not called.
+   */
+  latency_ms: { stt: number | null; llm: number | null; total: number };
+  /** True: show the tap options for this turn (PRD 15.3). */
+  fallback: boolean;
+  reason: TalkReason | null;
+  guards: TalkGuard[];
+  /** Present when the classifier was called and its provider reported token counts. */
+  usage?: TalkUsage;
+}
+
+/** Body of a 429 from POST /api/talk. */
+export interface TalkRateLimitError {
+  error: "rate_limited";
+  message: string;
+  /** "session": no more calls in this session. "minute": try again after retry_after_s seconds. */
+  limit: "session" | "minute";
+  retry_after_s: number | null;
+}
+
+const FLAG = /^[a-z][a-z0-9_]*$/;
+const MAX_FLAGS = 100;
+const MAX_TURN = 5;
+
+/**
+ * Check the shape of the `meta` field (already parsed from JSON). The server then checks it
+ * against the published manifest: the talk node, its max_turns, its flags and its reply ids.
+ */
+export function parseTalkMeta(value: unknown): Parsed<TalkMeta> {
+  if (!isPlainObject(value)) return fail("meta must be a JSON object");
+  const { story_id, node, turn, flags = [], history = [] } = value;
+  if (!isNodeId(story_id)) return fail("meta.story_id must be the story id (kebab-case)");
+  if (!isNodeId(node)) return fail("meta.node must be the id of the talk node (kebab-case)");
+  if (typeof turn !== "number" || !Number.isInteger(turn) || turn < 0 || turn >= MAX_TURN) {
+    return fail("meta.turn must be the number of turns already counted (integer from 0 to 4)");
+  }
+  if (!Array.isArray(flags) || flags.length > MAX_FLAGS || !flags.every((flag) => typeof flag === "string" && FLAG.test(flag))) {
+    return fail("meta.flags must be a list of flag names (snake_case)");
+  }
+  if (new Set(flags).size !== flags.length) return fail("meta.flags repeats a flag");
+  if (!Array.isArray(history)) return fail("meta.history must be a list");
+  if (history.length > TALK_MAX_HISTORY) return fail(`meta.history has more than ${TALK_MAX_HISTORY} items`);
+  const items: TalkHistoryItem[] = [];
+  for (const [index, item] of history.entries()) {
+    const where = `meta.history[${index}]`;
+    if (!isPlainObject(item)) return fail(`${where} must be { input, reply }`);
+    if (typeof item.input !== "string" || item.input.length > TALK_MAX_HISTORY_INPUT_CHARS) {
+      return fail(`${where}.input must be text of at most ${TALK_MAX_HISTORY_INPUT_CHARS} characters`);
+    }
+    if (!isIntentId(item.reply)) return fail(`${where}.reply must be a reply id or not_understood`);
+    items.push({ input: item.input, reply: item.reply });
+  }
+  return ok({ story_id, node, turn, flags: [...(flags as string[])], history: items });
+}
