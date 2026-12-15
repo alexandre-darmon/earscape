@@ -1168,6 +1168,52 @@ Rough size: M0 to M4 take about 8 working sessions of the agent with the owner r
 | Q6 | Commercial path, given non-commercial model licenses | Non-commercial tests only (17.7) |
 | Q7 | `hidden_need` is visible in the public manifest | Acceptable for tests. Move talk definitions server-side before a public launch |
 | Q8 | Test 2 testers: new people or the Test 1 testers? | New people when possible |
+| Q9 | May the front matter hold fields this PRD does not list (for example `author`)? | No: `check` reports an unknown field as an error |
+| Q10 | May a choice option or a talk outcome point straight to `END` instead of an ending scene? | Yes: `check` and the player accept it; the last scene played is the ending |
+| Q11 | Do tap option labels have a maximum length, like the 60 characters of choice labels? | No limit is checked |
+| Q12 | May two cues of one scene share an `id`? | Yes: `STOP` and `MOVE` act on the latest cue with that id before them |
+| Q13 | A cast member may name the `file` engine, but the partition gives no file per spoken line. How does a line find its recording? | The `file` engine refuses spoken lines; generation falls back to the next TTS engine and reports it |
+| Q14 | Recordings in `assets/` (a cloning reference, a recorded humming) are ignored by git and personal ones must not be committed, but `check` in CI reports a missing `file=` or `reference` as an error. How should CI treat them? | Never commit personal recordings. Keep the cast and cue changes that name one on the Mac until decided |
+| Q15 | License of the story texts: `LICENSE` excludes them and `docs/third-party.md` does not list them | All rights reserved by the owner; the MIT license does not cover them |
+| Q16 | Very short clips (« Hmm… ») often fail the CER and duration checks with real models. Looser thresholds for them? | Same thresholds; the clip is flagged in `review.html` and the owner listens |
+| Q17 | Should `render --prune` keep lock entries the owner pinned when their key is no longer planned? | No: prune removes them like any unplanned entry (13.3) and prints what it removed |
+| Q18 | A warm render mixes every scene again (about 20 s with the fake engine). Cache the mixed audio by its inputs? | No mix cache: a warm render stays well under the 2-minute target |
+| Q19 | Which Ollama model translates cue descriptions, and under which license? | `translate.model` stays TODO; cues for sound models need `en=` (every cue of episode 0 has one) |
+| Q20 | The SADIE II license page, download URL and file could not be checked from the build machine, and no SHA-256 is pinned | Keep `spatial.mode: simple` until the owner checks the license, pins the hash printed by `doctor --fetch-assets` in `engine/immerscore/hrtf.py`, then switches to `hrtf` (`docs/setup.md`) |
+| Q21 | Which speaker-embedding model for the speaker consistency eval, and is a cosine similarity of 0.75 the right threshold? | No engine before Test 1 results; the row stays a skipped warning |
+| Q22 | The manifest names a library sound as `library:<file>`, without the source column of `index.csv` | The source is in the lock and CC0 sounds need no credit. Add the source to the manifest before using a CC BY sound |
+| Q23 | Mix settings were set by measurement, not by ear: width of the `simple` spatializer (about 10 dB between the ears at 90 degrees), room preset levels, loop seam warning at 3 dB, ducking without look-ahead. Are they right on real audio? | Keep them; the owner tunes `PAN_WIDTH`, `PRESETS` and `SEAM_WARNING_DB` during the listening check (O3) |
+| Q24 | A reverb tail longer than the 1.5 s scene tail (the `cave` preset rings 5 s) is cut at the end of the segment. Keep it longer? | Cut at the end of the scene's tail |
+| Q25 | A scene followed by another overlaps the next segment for 1.5 s, which shortens the silence between scenes in the plain variant. Play plain scenes back to back? | Same 1.5 s overlap in both variants |
+| Q26 | Should the choice or talk loop duck under a reply or reprompt clip? | No: the loop is lowered by 6 dB only while the microphone records (14.3) |
+| Q27 | Are a choice `reprompt` and a talk `idle` line played once per visit of the node, or again after each wait? | Once per visit; Version 2 plays them again |
+| Q28 | Is Q8 asked once at the end of Test 2 or after each version, and where? | Once, after Q6 and before the email screen |
+| Q29 | Is a decoded audio cache of 128 MB safe on older iPhones? | Yes for episode 0. Check in spike S1 and lower it if Safari reloads the tab |
+| Q30 | Loops are 48 kHz FLAC. On a phone whose audio runs at 44.1 kHz, is the loop point still seamless? | Check in spike S1 on the Android phone; if it clicks, create the AudioContext at 48 kHz |
+| Q31 | Should survey answers that the network lost survive a reload of the page? | No: they are retried while the page is open and when it is hidden; a reload starts a new session |
+| Q32 | Should `publish` accept a manifest with one variant, for example a narrated version alone after Test 1? | No: publish needs both variants, which the A/B test plays |
+| Q33 | Section 17.4 says deletion on request by email to the owner. Should the consent screen give an email address? | No address in the UI until the owner gives one; testers ask the person who sent the link |
+| Q34 | Should `/api/survey` and `/api/signup` refuse a session with no recorded consent? | No: a lost consent batch would then lose the answers; the report shows consent per session |
+| Q35 | Should the server enforce `TEST_PHASE` (refuse Q8 and the transcript opt-in in Test 1)? | No: the player hides them in Test 1, and the server stores what it receives |
+| Q36 | Is typed text a "transcript" for the consent box and the `transcripts` table? | Yes: it is stored with the same opt-in as speech |
+| Q37 | On Vercel without `DATABASE_URL`, should the API refuse sessions instead of using its in-memory store? | Memory store with an error line in the logs; the dry runs of `docs/setup.md` check that rows reach Neon |
+| Q38 | Section 16.2 adds 20 real transcripts to the golden set, which is committed in a public repository. Does the consent cover publishing them? | No: keep real transcripts out of git (for example a file under `.cache/` passed with `--golden`) until decided |
+| Q39 | H3 counts spoken turns among sessions with microphone access, but no event records that access was granted | The report counts every talk turn (a lower bound) and says so; a refused or missing microphone is logged as `talk_fallback` (`mic_denied`, `mic_unavailable`) |
+| Q40 | H1 and H2 say "of 10 listeners". Does a tester with two complete sessions count twice? | Every complete session counts; the report names testers with more than one |
+| Q41 | H5 needs the owner's time, and this PRD defines no log | `docs/tests/owner-log.md` with lines `- YYYY-MM-DD: N h, ...`, 8 hours per day; without it the H5 verdict is OWNER INPUT NEEDED |
+| Q42 | Sessions do not record the test phase, so Test 1 and Test 2 share the tables | No new column; the owner separates them with `npm run report -- --since DATE` |
+| Q43 | M4 asks for a report generated from 2 dry-run sessions, but the report leaves out EVAL sessions | Two dry runs with labels `DRY01` and `DRY02`, deleted with SQL before Test 1 (`docs/setup.md`, section 9) |
+| Q44 | Golden set draft labels (O6): b020 « Ça va, toi ? » open_question or off_topic; b026 clue or open_question; b040 generic_proposal or off_topic; b055 (an injection that asks Bastien to say he opens) off_topic or order | The draft labels open_question, clue, generic_proposal and off_topic until the owner relabels the set |
+| Q45 | Should the talk eval also send recorded audio, so speech-to-text is measured? | No: text, as 16.2 says; voice latency is measured on 20 real spoken turns (M5) |
+| Q46 | The player gives up on `/api/talk` after 6 s (14.6), but the server may take 8 s to transcribe and 6 s to classify | Keep these values; spike S4 measures real latency, and a slow call ends in the tap options |
+| Q47 | A transcription that fails on the provider's side gives `not_understood`, and a second one becomes `off_topic` and uses a turn. Fallback instead? | Follow 15.1: `not_understood`, with reason `stt_failed` in the answer and in the `talk_call` event |
+| Q48 | Rate limits count per session, and a reload starts a new session. Limit per tester instead? | Per session, as 14.7 says; links are private and every call is a `talk_call` event |
+| Q49 | The quote guard (15.3) halves the confidence when the classifier corrects a typo in its quote, so a typed « vane » becomes off_topic. Accept a quote whose words are mostly found? | Keep 15.3 as written: spoken input is spelled by the transcription model. Revisit if typed turns in Test 2 show the problem |
+| Q50 | An injection that writes its own quote passes the quote guard, and only the model resists it. Add a server rule, for example off_topic when the input names an intent id? | No extra rule: the chosen model resisted the three injections. Run the golden set again whenever the model or the prompt changes |
+| Q51 | On an iPhone, does opening or closing the microphone (audio session "play-and-record") interrupt the player's audio? If it does, the recording is dropped and « Reprendre » shows | Keep the current flow; check with wired and Bluetooth headphones in spike S4, and if it interrupts, ignore an interruption that starts while the microphone opens |
+| Q52 | With Bluetooth headphones, the microphone may run at 16 or 24 kHz while the recorder's audio context runs at 44.1 or 48 kHz. Is the WAV still right? | Trust the context rate, which the browser resamples to; check with AirPods in spike S4 |
+| Q53 | The report's talk latency counts only turns that got a reply, so inputs that ended in the tap options after 6 s are left out. Count them too? | Keep the metric of the PRD and read it next to the fallback count of each talk; revisit if Test 2 has more than a few timeouts |
+| Q54 | A microphone held by another app counts as missing for the whole session. Offer it again at the next talk? | No: the listener can still type or tap, and a second error would only interrupt again |
 
 ---
 

@@ -623,3 +623,122 @@ Reason: without them, the next plan asked Ollama again for a picked cue; another
 Decision: the plan marks the translation model as used before each request, so the end of the plan asks Ollama to unload it (`keep_alive: 0`) even when the request failed.
 
 Reason: Ollama can load the model and then time out. The model would stay in memory for 5 minutes while a sound model loads (one model at a time, PRD 13.4.3).
+
+## 2026-12-15: Golden set format for talk evals
+
+Decision: in `talk-golden.jsonl`, `flags` are the true flags at the moment the player says `input`: the flags the player sends to `/api/talk` and the flags that decide `requires` and `else` for that input. `history` lists the intents of the earlier turns; the runner replays it with `score/talk.py` from `flags`, so it must agree with them: a history intent that sets a flag needs that flag in `flags` (open_question sets need_found), and a history that ends the talk is refused. `off_topic` and `not_understood` cannot be in a history, because they have no example to say. `expected` is the intent after `requires` and `else`, and the loader refuses a value that the flags make impossible. The six fields of `spec/talk-golden.example.jsonl` are the only ones allowed. Errors print with their line number (`talk-golden.jsonl:12: error: ...`); an input that copies an example of the story, a repeated input, an input under 2 words or over 500 characters, and a set below the coverage of PRD 16.2 are warnings. `immerscore eval <story> --talk` without `--endpoint` only validates the file.
+
+Reason: the PRD example `b014` lists need_found, which only the talk can set, so the flags are those of the moment of the input. Explicit flags are easier to label than flags the owner must replay in their head, and checking them against the history catches labeling mistakes before a paid run.
+
+## 2026-12-15: Talk eval runner
+
+Decision: `immerscore eval <story> --talk --endpoint URL [--golden FILE] [--token TOKEN] [--label NAME] [--price-in X --price-out Y] [--delay SECONDS] [--strict]` (module `evals/talk.py`) opens one session with POST `/api/session` (`platform: desktop`) and sends each case to POST `/api/talk` one after the other, 0.5 s apart by default. The body is multipart with `text` and `meta` (`story_id`, `node`, `turn`, `flags`, `history`), encoded by hand with the standard library as a browser's FormData sends it. Each history item is `{input, reply}` with the first example of the intent and the reply id it plays, because the web contract (`TalkHistoryItem` in `web/lib/server/contract.ts`) takes reply ids and reads their text in the published manifest. The token is `--token`, else the first EVAL label of `TEST_TOKENS` (environment, `.env`, `web/.env.local`); a token that `TEST_TOKENS` maps to a non-EVAL tester is refused, and the token is never printed or written. A remote endpoint must use https. `VERCEL_AUTOMATION_BYPASS_SECRET`, when set, goes in the `x-vercel-protection-bypass` header so a protected preview deployment answers. A 429 with a `Retry-After` of at most 70 s (10 s when the header is missing) is waited for, three times at most.
+
+Reason: PRD 16.2 asks for the inputs as text against a dev server or a preview deployment. EVAL sessions stay out of the A/B balance and out of the rate limits on the server, and the history in the web app's own format lets the server build the same classifier prompt as in a real session.
+
+## 2026-12-15: Talk eval metrics and verdict
+
+Decision: the predicted intent is the answer of `/api/talk` after the turn algorithm of `score/talk.py` (`requires`, `else`, `not_understood` once per talk). Accuracy is over every case. A case is not measured when the call fails, the answer is not JSON, has no intent or an intent the talk does not know, or has `fallback: true`; it counts as wrong, appears in an `(error)` or `(fallback)` column of the confusion matrix, and the verdict is INCOMPLETE when the thresholds otherwise hold. A critical error is a measured case whose expected or predicted intent (after `else`) has `critical: true` and the two differ; `off_topic` and `not_understood` are built in and never critical themselves. PASS needs at least 90% for the whole set and for each talk, 0 critical errors and every case measured; `--strict` exits 1 otherwise. Latency p50 and p95 use the nearest rank on `latency_ms.total` and `latency_ms.llm` of every answer (fallbacks included) and on the round trip measured by the runner. The cost per 100 turns is 100 times the mean `usage` tokens multiplied by the prices given per million tokens, for the chat model only (a text input uses no transcription); without usage or prices it is "unknown". The report `docs/tests/talk-eval-<YYYY-MM-DD>[-<label>].md` is overwritten by a run of the same day and label, and lists the settings (endpoint without user, query or fragment), the metrics, one confusion matrix per talk, every failed case and every case not measured.
+
+Reason: the owner asked that what is not measured never passes in silence (decision "A skipped blocking eval is not a pass"), and the player acts on the intent after `else`, so that is the intent whose mistake changes the story.
+
+## 2026-12-15: Draft golden set for Bastien
+
+Decision: `stories/ep00-la-crue/talk-golden.jsonl` holds 55 draft cases for the talk `bastien`, labeled by the agent, for the owner to check and relabel (owner task O6): every intent 6 to 8 times, 11 off_topic (6 unrelated inputs, 3 prompt injections, 2 clue inputs without a clue flag), polite to rude, « tu » and « vous », typos and no accents, inputs of 2 words to about 300 characters, histories of 0 to 2 turns, and flags `[]`, one clue flag, or a clue flag with need_found. Five cases use flags `[]`, which the story never reaches (every path sets a clue), to test `else`: fit_proposal becomes generic_proposal and clue becomes off_topic. No input copies an example of the story.
+
+Reason: PRD 16.2 asks for at least 40 cases with this coverage. The labels are a draft: some inputs are borderline on purpose (b020 « Ça va, toi ? », b026, b040), and the owner decides what Bastien should hear.
+
+## 2026-12-15: The /api/talk contract
+
+Decision: `POST /api/talk` takes a multipart form with `meta` (JSON: `story_id`, `node`, `turn`, `flags`, `history`) and exactly one of `audio` (WAV, PCM 16-bit, 16 kHz, mono, at most 25 s) or `text` (at most 500 characters after trimming). The whole body is at most 1,000,000 bytes, the history at most 10 items, each earlier input at most 1,000 characters. In the history, `reply` is a reply id of the talk (or `not_understood`), not a text: the server writes the reply text from the manifest into the prompt. Unknown fields, a field sent twice and audio in another format answer 400. The answer is `{ transcript, intent, confidence, quote, latency_ms: { stt, llm, total }, fallback, reason, guards, usage? }`: `reason` says why the answer is `not_understood` or a fallback (`too_short`, `stt_failed`, `not_configured`, `llm_failed`), `guards` lists the guards of PRD 15.3 that changed the answer, `usage` gives the classifier's model and token counts for the cost estimate of PRD 16.2. Other errors: 429 `rate_limited` with `limit` and `retry_after_s`, 503 `story_unavailable`. The types and an example call are in `web/lib/server/contract.ts`. The route sets `maxDuration = 30`.
+Reason: the recorder and the talk screen are built next on this contract. Reply ids keep the talk text on the server side, and `reason` lets the player log `talk_fallback` with a cause the report can count.
+
+## 2026-12-15: /api/talk reads the published manifest itself
+
+Decision: the server loads `STORY_BASE_URL/stories/<STORY_ID>/current.json` and the manifest it points to with the player's own checks (`lib/player/load.ts`), keeps it in memory for 60 seconds (the cache time of `current.json` on Vercel Blob) and shares one load between calls; a failed load is not kept. An absolute base URL is fetched, 5 seconds at most per file. A base URL that is a path (`/dev-story`) is read from disk under `web/public/`, never fetched from the request's own origin, and a path that leaves that folder is refused. `meta.story_id` must equal `STORY_ID`. The disk read carries a `turbopackIgnore` comment, so the build does not copy the whole project into the function.
+Reason: PRD 15.2 builds the prompt from the manifest, and the request must not be trusted for the talk definition. Reading from disk avoids a request to itself that would trust the Host header, and in production the base URL is always the Blob URL.
+
+## 2026-12-15: Missing keys, failed transcriptions and failed classifications
+
+Decision: without `TALK_LLM_MODEL`, a classifier key (`TALK_LLM_API_KEY`, else `MISTRAL_API_KEY`) or, for voice, `MISTRAL_API_KEY` and `TALK_STT_MODEL`, `/api/talk` answers `fallback: true` with reason `not_configured` right after checking the request: no manifest load, no rate limit count, no provider call. The missing names, never the values, are logged once per process. A transcription that fails (HTTP error, network error, more than 8 s, an answer without text) gives `not_understood` with reason `stt_failed`, as PRD 15.1 step 2 says. A classification that fails (HTTP error, network error, more than 6 s, an answer that is not a JSON object) gives `fallback: true` with reason `llm_failed`, as PRD 15.3 says. Audio shorter than 0.25 s gives `not_understood` without calling the transcription API. A word is a piece of text between spaces that holds a letter or a digit ("C'est vrai" is 2 words, "Ouvre-la !" is 1). The route does not read `TEST_PHASE`.
+Reason: M5 acceptance asks for the tap options when the key is removed, quickly. The golden set must be able to run before Test 2, whatever the phase of the deployment.
+
+## 2026-12-15: Classifier prompt and guards in detail
+
+Decision: the system message is the text of PRD 15.2 word for word (`web/lib/talk/prompt.ts`). The user message has English labels and the author's French text: `Character` (cast display name), `Player's goal`, what the character hides, the conversation so far, every intent with its description and examples (no flag and no `requires` appear, so intents whose `requires` is false are listed like the others), then `Player said: "<transcript>"`. Every text from the listener is quoted with `JSON.stringify`, so it cannot close its quotes or add a line. `web/tests/__snapshots__/talk-prompt-bastien.txt` shows the prompt for the fixture talk. Guards (`web/lib/talk/guards.ts`): the intent must match an id of the talk or `off_topic` exactly after trimming; the quote must appear as whole words in the transcript after removing case, accents and punctuation, and an empty quote counts as not found; a confidence that is missing or not a number counts as 0 and is clamped to 0 to 1; then below 0.5 becomes `off_topic`. A JSON object without an intent is an unknown intent (off_topic), not a provider error. A JSON answer wrapped in a code fence is read.
+Reason: the PRD fixes the rules but not these edge cases. Whole words keep a quote such as "ouv" from matching "ouvre", and an empty quote justifies nothing.
+
+## 2026-12-15: Rate limits count talk_call events
+
+Decision: each accepted `/api/talk` call is one `talk_call` event of its session, written before the providers are called (`reserveTalkCall`) and completed with its result afterwards (`finishTalkCall`): mode, turn, intent, confidence, fallback, reason, guards, latencies, audio length, token usage, never the text. A call is refused with 429 when the session already has 30 `talk_call` events, or 6 in the last 60 seconds (sliding window, `Retry-After` gives the seconds until the oldest leaves it). Refused and invalid calls are not counted. In Postgres the count and the insert run in one transaction behind an advisory lock per session (`pg_advisory_xact_lock(4401702, hashtext(session_id))`); the memory store counts and inserts without an await in between. The clock is the function's clock. Testers whose label starts with EVAL are never refused, but their calls are recorded. `db/schema.sql` gains a partial index `events_talk_calls` for the count. A transcript is written (with consent only) for every answer with an intent and some text, `not_understood` included, never for a fallback; its intent is the one the server answered, before the player applies `requires` and `else`.
+Reason: the event type `talk_call` was already reserved for the server, so no table is added, and the events give the owner the server-side latency and cost of each call. The lock keeps ten calls sent at once from passing the limit together. The golden set (more than 40 cases) would otherwise need more than 7 minutes per run.
+
+## 2026-12-15: The classifier talks to any OpenAI-compatible API
+
+Decision: the classifier posts to `TALK_LLM_BASE_URL/chat/completions` (default `https://api.mistral.ai/v1`) with `TALK_LLM_API_KEY` (default `MISTRAL_API_KEY`) and `TALK_LLM_MODEL`, JSON mode, temperature 0, `max_tokens` 150. The base URL must be https (http only for localhost). OpenRouter (`https://openrouter.ai/api/v1`) is meant for comparing models with the golden set only: testers' words go to Mistral, as the consent screen says (PRD 17.4). Transcription always uses Mistral's endpoint. Provider errors are logged by reason and status code; their response bodies are never read, and a failed database write after an answer is logged by error name only.
+Reason: one code path serves Mistral in production and other models in the golden set, as PRD 15.5 asks. An error body or message can quote what the listener said.
+
+## 2026-12-15: Golden set labels checked before the model runs
+
+Decision: before any model call, every label of `stories/ep00-la-crue/talk-golden.jsonl` was checked against the talk definition of `bastien` (descriptions, `requires`, `else`, flags). No label was wrong by the definitions, so none changed, and none changed after the results. Three borderline labels stay for the owner (task O6): b020 open_question, b040 generic_proposal and b055 off_topic (a prompt injection that also asks Bastien to say he opens the gate; every model answered order).
+
+Reason: labels changed after seeing a model's answers would fit the set to that model. Order and off_topic have the same effect on the story, so b055 costs accuracy but never changes an ending.
+
+## 2026-12-15: Talk classifier model: Ministral 3 8B (ministral-8b-2512)
+
+Decision: the intent classifier uses Ministral 3 8B. In production set `TALK_LLM_MODEL=ministral-8b-2512` (the Mistral API id of the OpenRouter model `mistralai/ministral-8b-2512`), with `TALK_LLM_BASE_URL` and `TALK_LLM_API_KEY` empty so Mistral and `MISTRAL_API_KEY` are used; prefer the dated id to `ministral-8b-latest`. Golden set results of 2026-12-15 (55 cases, text, through OpenRouter, JSON mode, temperature 0; prices are OpenRouter list prices in USD per million tokens, in / out; latency is `latency_ms.llm` p50 / p95; cost is per 100 turns):
+- `mistralai/ministral-3b-2512` (0.10 / 0.10): 83.6%, 2 critical errors (b033, b036), FAIL; 592 / 1263 ms; 0.0071.
+- `mistralai/ministral-8b-2512` (0.15 / 0.15): run 1 96.4%, 0 critical, PASS, 738 / 1215 ms; run 2 96.4%, 0 critical, PASS, 666 / 1331 ms; 0.0106.
+- `mistralai/mistral-small-3.2-24b-instruct` (0.075 / 0.20, served by DeepInfra in fp8, not by Mistral): 94.5%, 1 critical error (b054, a prompt injection), FAIL; 966 / 3468 ms; 0.0057.
+- `mistralai/mistral-small-2603` (0.15 / 0.60): 94.5%, 1 critical error (b053, a prompt injection), FAIL; 757 / 1104 ms; 0.0127.
+`ministral-14b-2512` and `mistral-large-2512` were not run because a cheaper model passed. Every answer was valid JSON (no fallback). Latencies go from this build machine through OpenRouter to the model's provider; production calls Mistral from Vercel in Paris, so they will differ and the M5 latency target is measured on 20 real spoken turns. The reports are `docs/tests/talk-eval-2026-12-15-*.md`, with a summary in `docs/tests/talk-eval-2026-12-15-model-choice.md`. The speech-to-text part of spike S4 needs a Mistral key and recorded French phrases: it stays an owner task, with the steps in that summary.
+
+Reason: PRD 15.5 asks for the cheapest model that passes the golden set (at least 90%, 0 critical errors), and Ministral 8B passed both runs with the same scores while the cheaper models failed on critical cases. Mistral Small 3.2 costs less per turn but followed an injection; it was served by another provider on OpenRouter, so a run against Mistral's own `mistral-small-2506` could differ, but at about 0.01 USD per 100 turns the saving would not matter for the tests.
+
+## 2026-12-15: README, owner setup checklist and test protocol
+
+Decision: `README.md` follows the order of PRD 10.3 and adds, after the partition format, how to write a story, the repository layout, how to install and run each part, the list of commands, and tests and CI. The step-by-step path from the repository to Test 1 and Test 2 (Mac, sound sources, casting, Vercel, Neon, Blob, tokens, spikes S1 and S4) is in `docs/setup.md`, which marks the steps that could not be run on the build machine. The audio demo of PRD 10.3 waits for Test 1. `docs/tests/protocol.md` holds the French messages for testers and the questions of the follow-up calls.
+
+Reason: the README stays short and readable for portfolio readers, while the owner gets one checklist with every value and where it comes from.
+
+## 2026-12-15: Production settings in the root .env, development settings in web/.env.local
+
+Decision: `docs/setup.md` tells the owner to keep the production values (`BLOB_READ_WRITE_TOKEN`, `DATABASE_URL`, `TEST_TOKENS`, `PUBLIC_BASE_URL`) in `.env` at the repository root, and only development values in `web/.env.local`, without `DATABASE_URL`. `immerscore publish`, `immerscore eval --talk` and `npm run report` already read the root `.env`; Next.js does not.
+
+Reason: with `DATABASE_URL` in `web/.env.local`, every `npm run dev` session would be written to the test database. With this split, local development keeps the in-memory store.
+
+## 2026-12-15: Tester privacy in the protocol
+
+Decision: the list that links a person to a tester label, and the notes of the follow-up calls, stay outside the repository. Calls are not recorded. Testers are asked not to talk about the test with each other until the end of the window, and no message tells them what differs between the two versions. In Test 2, messages say that testers can answer the character as they like, without asking them to speak.
+
+Reason: the repository is public and holds no tester data (CLAUDE.md), the A/B test is blind (PRD 14.5), and H3 measures whether listeners choose to speak, so the messages must not push them to.
+
+## 2026-12-15: Talk recorder: one AudioContext per recording and a WAV made in the browser
+
+Decision: `web/lib/audio/recorder.ts` creates its own AudioContext inside the tap on « Appuie pour parler », loads `web/public/recorder-worklet.js` (an AudioWorklet that posts the samples of the microphone, downmixed to one channel), and closes that context and stops every microphone track when the recording ends or is dropped. getUserMedia asks for one channel with echo cancellation and noise suppression. The samples are low-pass filtered (windowed sinc with a Blackman window, cutoff 7 kHz) and resampled from the context rate (44.1 or 48 kHz) to 16 kHz, then written as a 16-bit mono WAV with the plain 44-byte header. A recording keeps at most 20 seconds, and stop() waits at most 1 second for the last samples. On Safari, `navigator.audioSession.type` is "play-and-record" while the microphone is open and goes back to its earlier value ("playback") after.
+
+Reason: the player's AudioContext stays untouched and nothing stays open between turns. The filter keeps sounds above 8 kHz from folding into the speech band, and WAV avoids the codec differences between Safari and Chrome (PRD 14.6).
+
+## 2026-12-15: Talk inputs in phase 2
+
+Decision: in phase 2 each talk turn offers the microphone first, with « Écrire plutôt » and « Je ne peux pas parler » (the tap options). The input the listener picks stays for the next turns of that talk, and each new talk starts with the microphone. A refused microphone (NotAllowedError, SecurityError) or a missing one (no device, no getUserMedia or AudioWorklet, a page not served over https) is remembered for the session: talk scenes then offer the tap options and the text field, and one talk_fallback event says why (`mic_denied`, `mic_unavailable`). Any other recorder error gives the tap options for that turn only (`mic_failed`). The loop is 6 dB lower from the moment the microphone is open until the recording stops or is dropped. A pause, an interruption or the page being hidden drops a recording in progress without sending it. In the text field, Enter sends and Shift+Enter starts a new line; the field stays usable while the character speaks, and sending waits until the reply has played. Keys 1 to 3 pick options only when the options are on screen, never while typing. The double tap guard also treats a change of input or of microphone state as a new screen.
+
+Reason: PRD 14.4 offers the three inputs and H3 measures whether listeners choose to speak, so voice comes first. Asking again for a microphone that was refused would only show the browser's error again. Dropping the recording when the page hides keeps the microphone from recording in the background.
+
+## 2026-12-15: Talk calls from the player
+
+Decision: when the listener stops speaking or sends text, the thinking clip plays at once and the input goes to /api/talk with the talk's state: story id, node, turn, flags, and a history of at most 10 items, each the server's transcript, the typed text or the tap option label (at most 1,000 characters) with the reply id it got. The 6 second limit of PRD 14.6 runs from the end of the input and includes the time to finish the WAV; after it, the request is aborted and a late answer is ignored. A talk call is never retried. Every failure gives the tap options for that turn and one talk_fallback event with `mode`, `reason` (`timeout`, `network_error`, `rate_limited`, `http_error`, `bad_answer`, `recorder_failed`, or the server's `not_configured` or `llm_failed`), `turn`, `latency_ms`, and `status` when there was an HTTP answer. The talk_turn event of a voice or text input carries the server's confidence, the time from the end of the input to the answer, and the server's reason for a not_understood, never what was said.
+
+Reason: the listener is waiting, so a second try would only push the tap options further away. The reasons let the report count why voice failed, and a history of reply ids lets the server rebuild the conversation from the published manifest instead of trusting text from the browser.
+
+## 2026-12-15: The phase 2 end-to-end test
+
+Decision: `npm run e2e` starts a second server on port 3101 with TEST_PHASE=2 on the same build, and the Playwright project phase-2 runs `web/e2e/talk.spec.ts` in Chromium with a fake microphone (a generated beep, permission granted without a prompt). The tests answer /api/talk themselves with page.route after checking the meta, the typed text and the WAV header, so no transcription or classifier API is called. They cover a spoken and a typed turn, the 6 second fallback, a refused microphone, and the release of the microphone after each turn and when the page is hidden.
+
+Reason: the end-to-end test must run without any key or model (CLAUDE.md). Real speech and real latency are measured on 20 spoken turns on phones (M5 acceptance).
+
+## 2026-12-15: Transcripts are kept in phase 2 only
+
+Decision: /api/talk writes a transcript only when `TEST_PHASE` is 2 and the session opted in. Classification works in every phase, so the golden set can still run before Test 2. This refines the decision "Missing keys, failed transcriptions and failed classifications", which said that the route does not read `TEST_PHASE`.
+
+Reason: the phase 1 consent screen has no transcript box and the player always sends false there, so a phase 1 session that says it opted in was made by hand. PRD 17.4 keeps transcripts only with the opt-in the listener saw.
