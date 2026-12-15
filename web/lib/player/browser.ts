@@ -1,6 +1,6 @@
 /**
- * Wiring of the player in the browser: the real audio engine, API client, event queue and page
- * lifecycle around one PlayerSession. Call it on the client only (in a useEffect), never during
+ * Wiring of the player in the browser: the real audio engine, microphone recorder (phase 2), API
+ * client, event queue and page lifecycle around one PlayerSession. Call it on the client only (in a useEffect), never during
  * server rendering: it reads window, document and navigator.
  *
  *   useEffect(() => {
@@ -14,6 +14,7 @@
  */
 
 import { AudioEngine } from "@/lib/audio/engine";
+import { MicRecorder } from "@/lib/audio/recorder";
 import type { AbOrder } from "@/lib/server/contract";
 import { PlayerApi } from "./api";
 import { EventQueue } from "./events";
@@ -45,12 +46,15 @@ export function createBrowserSession(options: BrowserSessionOptions): { session:
     api,
     events,
     phase: options.phase,
+    // Phase 2 only: phase 1 never asks for the microphone.
+    recorder: options.phase === 2 ? new MicRecorder() : undefined,
     platform: platformFromUserAgent(navigator.userAgent, navigator.maxTouchPoints),
     abOrder: options.abOrder,
   });
-  // Survey answers that the network lost wait in the session: try them once more when the page hides.
+  // When the page hides: release a microphone that records (phase 2), and try once more the survey
+  // answers that the network lost.
   const onHide = (event: Event): void => {
-    if (event.type === "pagehide" || document.visibilityState === "hidden") session.sendWaitingAnswers();
+    if (event.type === "pagehide" || document.visibilityState === "hidden") session.pageHidden();
   };
   document.addEventListener("visibilitychange", onHide);
   window.addEventListener("pagehide", onHide);

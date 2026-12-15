@@ -29,7 +29,7 @@ export interface PlayerProps {
   /** STORY_BASE_URL: Vercel Blob in production, /dev-story in development. */
   storyBaseUrl: string;
   storyId: string;
-  /** TEST_PHASE: 2 adds the transcript box of the consent screen and Q8. */
+  /** TEST_PHASE: 2 adds the transcript box of the consent screen, voice and text in talk scenes, and Q8. */
   phase: Phase;
 }
 
@@ -65,7 +65,10 @@ export function Player({ token, storyBaseUrl, storyId, phase }: PlayerProps) {
   useKeyboard(session);
   const main = useScreenFocus(screenKey(view));
   const paused = (view.screen === "listen" || view.screen === "choice" || view.screen === "talk") && view.paused;
-  useDoubleTapGuard(`${screenKey(view)}:${paused}`);
+  // In a talk scene, the input on screen counts too: a double tap on « Appuie pour parler » must not
+  // stop the recording it just started, nor press what replaces « Écrire plutôt ».
+  const talkInput = view.screen === "talk" ? `:${view.panel}:${view.voice}` : "";
+  useDoubleTapGuard(`${screenKey(view)}:${paused}${talkInput}`);
 
   return (
     <>
@@ -194,7 +197,10 @@ function useDoubleTapGuard(screen: string) {
   }, []);
 }
 
-/** Space pauses or resumes and keys 1 to 3 pick an option, unless the listener is typing. */
+/**
+ * Space pauses or resumes and keys 1 to 3 pick an option, unless the listener is typing (the talk
+ * scene's text field included). In a talk scene the keys pick only when the options are on screen.
+ */
 function useKeyboard(session: PlayerSession | null) {
   useEffect(() => {
     if (session === null) return;

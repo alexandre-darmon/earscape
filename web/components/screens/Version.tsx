@@ -5,7 +5,8 @@ import type { ChoiceView, ListenView, PlayerSession, SpokenCaption, TalkView } f
 import { COPY } from "../copy";
 import { fr } from "../typography";
 import { Eyebrow, Frame, OptionButton, PauseIcon } from "../ui";
-import { captionAt } from "../view-text";
+import { captionAt, talkNotice, talkStatus } from "../view-text";
+import { InputSwitch, TextPanel, VoicePanel } from "./TalkInput";
 
 /**
  * The three screens of a version (PRD 14.4): Écoute, Choix and Scène de parole. They share a frame:
@@ -172,32 +173,43 @@ export function Choice({ view, session, ...captions }: CaptionsProps & { view: C
 }
 
 /**
- * Scène de parole: the goal and the tap options (Test 1). The options stay in place but are
- * disabled while the character speaks. Voice and text (phase 2) come with M5.
+ * Scène de parole: the goal, whose turn it is, and the input of this turn. Phase 1: the tap options.
+ * Phase 2: the microphone, the text field or the tap options, with buttons to switch between them
+ * (TalkInput.tsx). Inputs stay in place but are disabled while the character speaks.
  */
 export function Talk({ view, session, ...captions }: CaptionsProps & { view: TalkView; session: PlayerSession }) {
   const t = COPY.talk;
+  const notice = !view.waiting && talkNotice(view) !== "";
   return (
     <VersionFrame view={view} session={session} spoken={view.caption} smallPause {...captions}>
       <div className="flex flex-col gap-2">
         <Eyebrow>{fr(t.goal)}</Eyebrow>
         <h1 className="text-balance text-2xl font-semibold leading-snug tracking-tight">{fr(view.goal)}</h1>
       </div>
-      <p className="flex min-h-7 items-center gap-2 text-muted" aria-hidden="true">
-        {fr(view.waiting ? t.speaking(view.character) : t.yourTurn)}
+      {/* Says why when the tap options replaced the microphone or the field: brighter then. */}
+      <p
+        className={`flex min-h-7 items-center gap-2 text-pretty leading-snug ${notice ? "text-foreground" : "text-muted"}`}
+        aria-hidden="true"
+      >
+        {fr(talkStatus(view))}
       </p>
-      <div className="flex flex-col gap-3">
-        {view.options.map((option, position) => (
-          <OptionButton
-            key={option.index}
-            shortcut={position + 1}
-            disabled={view.waiting || view.paused}
-            onClick={() => session.tapOption(option.index)}
-          >
-            {fr(option.label)}
-          </OptionButton>
-        ))}
-      </div>
+      {view.panel === "voice" ? <VoicePanel view={view} session={session} /> : null}
+      {view.panel === "text" ? <TextPanel view={view} session={session} /> : null}
+      {view.panel === "tap" ? (
+        <div className="flex flex-col gap-3">
+          {view.options.map((option, position) => (
+            <OptionButton
+              key={option.index}
+              shortcut={position + 1}
+              disabled={view.waiting || view.paused}
+              onClick={() => session.tapOption(option.index)}
+            >
+              {fr(option.label)}
+            </OptionButton>
+          ))}
+        </div>
+      ) : null}
+      <InputSwitch view={view} session={session} />
     </VersionFrame>
   );
 }

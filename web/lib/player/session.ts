@@ -14,6 +14,8 @@
  *   listen          « Version 1 » or « Version 2 », pause, progress  pause(), resume(), progress()
  *   choice          prompt and 2 or 3 buttons over the loop          choose(option.index)
  *   talk            goal and tap options (disabled while waiting)    tapOption(option.index)
+ *                   phase 2: microphone, text field or tap options    showTalkInput(panel), startRecording(),
+ *                   (view.panel), see "Talk scenes in phase 2" below   stopRecording(), sendText(text), recordingStatus()
  *   ending          the debrief of the outcome                       continueAfterEnding()
  *   question        one question of the survey                       answer(value)
  *   thanks          optional email, « Merci ! »                      submitEmail(email)
@@ -28,17 +30,35 @@
  * Inside a version, one StoryRuntime turns inputs into actions, and this flow turns actions into
  * sound and screens. While a segment plays, the flow already knows the next node
  * (nextNodeAfterScene), so the next segment or the loop starts in the segment's tail.
+ *
+ * Talk scenes in phase 2 (PRD 8.2, 14.4, 14.6; M5). Each turn offers the microphone (« Appuie
+ * pour parler »), « Écrire plutôt » (a text field) and « Je ne peux pas parler » (the tap options);
+ * the input the listener picks stays on screen for the next turns of the talk. While the microphone
+ * records, the loop is 6 dB lower; a second tap or 20 seconds stop it, and a pause, an interruption
+ * or the page being hidden drops the recording (pageHidden). When the listener stops
+ * speaking or sends text, the thinking clip plays at once and the input goes to /api/talk with the
+ * talk's state (meta: story, node, turn, flags, history); the reply plays as soon as the answer
+ * comes back, through the same StoryRuntime.talkInput as a tap. When the call fails, answers
+ * `fallback`, or takes more than 6 seconds, the tap options replace the input for this turn and a
+ * talk_fallback event says why. A microphone that is refused or missing is remembered for the
+ * session: the talk screens then offer text and taps only. Phase 1 offers the tap options only.
  */
 
 import type { AudioPort, EngineEvent, SegmentProgress } from "@/lib/audio/engine";
+import { RECORDER_MAX_SECONDS, RecorderError, type RecorderPort } from "@/lib/audio/recorder";
 import {
   parseSignupBody,
+  TALK_MAX_HISTORY,
+  TALK_MAX_HISTORY_INPUT_CHARS,
+  TALK_MAX_TEXT_CHARS,
   variantsOf,
   type AbOrder,
   type EventType,
   type Platform,
   type Preference,
   type SurveyQuestion,
+  type TalkHistoryItem,
+  type TalkMeta,
   type Variant,
 } from "@/lib/server/contract";
 import { END } from "@/lib/runtime/manifest";
@@ -53,7 +73,7 @@ import {
   type VisibleTapOption,
 } from "@/lib/runtime/story";
 import { AnswerOutbox } from "./answers";
-import type { SessionApi } from "./api";
+import type { SessionApi, TalkCallResult, TalkInput } from "./api";
 import { PausableTimer, sleep, systemClock, type Clock } from "./clock";
 import type { EventSink } from "./events";
 import { HeadphoneCheck, type HeadphoneMistake, type Side } from "./headphones";
@@ -62,8 +82,25 @@ import { nextNodeAfterScene, nodeOf, variantRef, type LoadedStory } from "./load
 import { answerFor, finalQuestions, question, VERSION_QUESTIONS, type AnswerValue, type Phase, type Question } from "./survey";
 
 export type VersionNumber = 1 | 2;
-/** Talk input modes. Test 1 (M4) offers tap only; voice and text come with M5 in phase 2. */
+/** Talk input modes. Phase 1 (Test 1) offers tap only; phase 2 (Test 2) adds voice and text. */
 export type TalkMode = "tap" | "voice" | "text";
+/**
+ * The microphone button in phase 2: idle (« Appuie pour parler »), starting (the browser opens the
+ * microphone, maybe asking for permission), recording (« Appuie pour arrêter », timer and level).
+ */
+export type VoiceState = "idle" | "starting" | "recording";
+/**
+ * Why the tap options replaced the voice or text input:
+ *   fallback     the server failed, answered `fallback`, or took more than 6 seconds (this turn only)
+ *   mic_blocked  the microphone was refused or is missing (for the rest of the session)
+ */
+export type TalkNotice = "fallback" | "mic_blocked";
+
+/** PRD 14.6: without an answer after this long, the tap options replace the voice or text input. */
+export const TALK_TIMEOUT_MS = 6000;
+/** PRD 14.3: the loop is this much lower while the microphone records. */
+export const RECORDING_DUCK_DB = -6;
+export { RECORDER_MAX_SECONDS };
 
 export interface SpokenCaption {
   /** Display name of the speaker (« Bastien », « Narrateur »). */
@@ -136,9 +173,17 @@ export interface TalkView extends VersionScreen {
   character: string;
   goal: string;
   options: VisibleTapOption[];
-  /** A reply is playing or about to: options are shown but disabled. */
+  /** A reply is playing or about to, or the server is mapping the input: inputs are shown but disabled. */
   waiting: boolean;
+  /** Inputs this talk offers: ["tap"] in phase 1; voice, text and tap in phase 2 (no voice without a microphone). */
   modes: TalkMode[];
+  /** The input on screen: the microphone ("voice"), the text field ("text") or the options ("tap"). */
+  panel: TalkMode;
+  voice: VoiceState;
+  /** The input was sent: the thinking clip plays while the server answers. */
+  thinking: boolean;
+  /** Why the tap options are on screen instead of the voice or text input, or null. */
+  notice: TalkNotice | null;
 }
 
 export interface EndingView {
@@ -181,14 +226,18 @@ export type SessionView =
   | ThanksView
   | ErrorView;
 
-/** Extra data of a talk input, for the talk_turn event. */
+/** Extra data of a talk input, for the talk_turn event and the history sent to /api/talk. */
 export interface TalkInputDetails {
   /** Index of the tap option. */
   option?: number;
   /** Classifier confidence (M5). */
   confidence?: number | null;
-  /** End of speech to reply start (M5). */
+  /** End of speech (or of the text) to reply start (M5). */
   latencyMs?: number | null;
+  /** What the listener said or typed (the server's transcript), or the label of the tap option. Never logged. */
+  input?: string;
+  /** Why the server answered not_understood (too_short, stt_failed), for the talk_turn event. */
+  reason?: string | null;
 }
 
 export interface SessionOptions {
@@ -196,8 +245,10 @@ export interface SessionOptions {
   audio: AudioPort;
   api: SessionApi;
   events: EventSink;
-  /** TEST_PHASE: 2 adds the transcript consent box and Q8. */
+  /** TEST_PHASE: 2 adds the transcript consent box, voice and text in talk scenes, and Q8. */
   phase: Phase;
+  /** Phase 2: the microphone recorder (lib/audio/recorder.ts). Without it, talk scenes offer text and taps. */
+  recorder?: RecorderPort;
   platform: Platform;
   clock?: Clock;
   random?: () => number;
@@ -230,6 +281,18 @@ export class PlayerSession {
   private headphones: HeadphoneCheck | null = null;
   private q3: Preference | undefined;
   private characterName = "Bastien";
+  /** Phase 2: the microphone was refused or is missing, for the rest of the session. */
+  private micBlocked = false;
+  /** Phase 2: the input the listener picked in this talk, shown again at the next turns. */
+  private talkPanel: TalkMode = "tap";
+  /** Inputs of the current talk and the replies they got: the history sent to /api/talk. */
+  private talkHistory: TalkHistoryItem[] = [];
+  /** Bumped by each recording or talk call and when one is dropped: a late result is ignored. */
+  private talkCall = 0;
+  private talkAbort: AbortController | null = null;
+  private recordTimer: unknown = null;
+  private recordStartedAt = 0;
+  private recordLevel = 0;
   private readonly unsubscribeAudio: () => void;
   /** Survey answers not stored yet: a lost answer is sent again (lib/player/answers.ts). */
   private readonly answers: AnswerOutbox;
@@ -423,47 +486,96 @@ export class PlayerSession {
   /** Tap a visible option of the talk scene, by its index in the manifest (option.index). */
   tapOption(index: number): boolean {
     const view = this.current;
-    if (view.screen !== "talk") return false;
+    if (view.screen !== "talk" || view.panel !== "tap") return false;
     const option = view.options.find((candidate) => candidate.index === index);
     if (option === undefined) return false;
-    return this.talkInput(option.intent, "tap", { option: index });
+    return this.talkInput(option.intent, "tap", { option: index, input: option.label });
   }
 
   /**
    * One input in the talk scene: an intent id, "off_topic" or "not_understood". Tap options call
-   * it with source "tap". Extension point for M5: the recorder and the text field send the input
-   * to /api/talk, then call talkInput(intent, "voice" or "text", { confidence, latencyMs }).
+   * it with source "tap"; answers of /api/talk go through the same path with "voice" or "text".
    */
   talkInput(intent: string, source: InputSource, details: TalkInputDetails = {}): boolean {
     const view = this.current;
-    const runtime = this.runtime;
-    if (view.screen !== "talk" || view.waiting || this.paused || runtime === null) return false;
-    let actions: Action[];
-    try {
-      actions = runtime.talkInput(intent, source);
-    } catch (error) {
-      console.error(error);
-      return false;
-    }
-    this.cancelTimer();
-    this.setView({ ...view, waiting: true });
-    const step = runtime.lastTalkStep;
-    if (step !== null) {
-      const data: Record<string, unknown> = {
-        mode: source,
-        input: step.input,
-        intent: step.intent,
-        else_applied: step.else_applied,
-        turn: step.turn,
-        confidence: details.confidence ?? null,
-        latency_ms: details.latencyMs ?? null,
-      };
-      if (details.option !== undefined) data.option = details.option;
-      this.logVersion("talk_turn", view.node, data);
-      if (step.ended && step.outcome !== null) this.logVersion("talk_outcome", view.node, { outcome: step.outcome, turns: step.turn });
-    }
-    void this.run(actions, this.epoch);
+    if (view.screen !== "talk" || view.waiting || view.voice !== "idle" || this.paused || this.runtime === null) return false;
+    return this.applyTalkInput(intent, source, details);
+  }
+
+  /**
+   * Phase 2: « Écrire plutôt » ("text"), « Je ne peux pas parler » ("tap") or « Parler plutôt »
+   * ("voice"). The choice stays for the next turns of this talk. Not while the microphone is open,
+   * nor during a turn whose input failed (its tap options stay).
+   */
+  showTalkInput(panel: TalkMode): boolean {
+    const view = this.current;
+    if (view.screen !== "talk" || !view.modes.includes(panel) || view.voice !== "idle" || view.thinking) return false;
+    if (view.notice === "fallback") return false;
+    this.talkPanel = panel;
+    this.setView({ ...view, panel, notice: null });
     return true;
+  }
+
+  /**
+   * « Appuie pour parler » (phase 2). Call it synchronously in the tap: the recorder opens the
+   * microphone and starts its audio there (Safari). While it records, the loop is 6 dB lower; a
+   * second tap (stopRecording) or 20 seconds end it. A refused or missing microphone shows the tap
+   * options, and voice is not offered again in this session.
+   */
+  startRecording(): boolean {
+    const view = this.current;
+    const recorder = this.options.recorder;
+    if (view.screen !== "talk" || view.panel !== "voice" || view.voice !== "idle" || view.waiting || this.paused) return false;
+    if (recorder === undefined || !view.modes.includes("voice")) return false;
+    this.cancelTimer(); // no idle line while the listener speaks
+    const call = ++this.talkCall;
+    this.recordLevel = 0;
+    this.setView({ ...view, voice: "starting", notice: null });
+    recorder.start((level) => (this.recordLevel = level)).then(
+      () => this.recordingStarted(call),
+      (error: unknown) => this.recordingFailed(call, error),
+    );
+    return true;
+  }
+
+  /**
+   * Second tap on the microphone, or the 20 second limit: the thinking clip plays at once, and
+   * what was said goes to /api/talk. The reply plays when the answer comes back.
+   */
+  stopRecording(): boolean {
+    const view = this.current;
+    const recorder = this.options.recorder;
+    if (view.screen !== "talk" || view.voice !== "recording" || recorder === undefined) return false;
+    const endedAt = this.clock.now();
+    this.clearRecordTimer();
+    this.audio.duckLoop(0);
+    const call = ++this.talkCall;
+    this.setView({ ...view, voice: "idle", waiting: true, thinking: true, notice: null });
+    void this.playClip(view.node, "thinking", this.epoch);
+    const input = recorder.stop().then((recording): TalkInput => ({ audio: recording.wav }));
+    void this.sendTalk(call, "voice", input, endedAt);
+    return true;
+  }
+
+  /** « Envoyer » or Enter in the text field (phase 2). Blank text is ignored. */
+  sendText(text: string): boolean {
+    const view = this.current;
+    const typed = text.trim().slice(0, TALK_MAX_TEXT_CHARS);
+    if (view.screen !== "talk" || view.panel !== "text" || view.waiting || view.voice !== "idle" || this.paused || typed === "") return false;
+    this.cancelTimer();
+    const call = ++this.talkCall;
+    this.setView({ ...view, waiting: true, thinking: true, notice: null });
+    void this.playClip(view.node, "thinking", this.epoch);
+    void this.sendTalk(call, "text", Promise.resolve({ text: typed }), this.clock.now());
+    return true;
+  }
+
+  /** While the microphone records: seconds so far, the limit, and the input level (0 to 1). Null otherwise. */
+  recordingStatus(): { seconds: number; maxSeconds: number; level: number } | null {
+    const view = this.current;
+    if (view.screen !== "talk" || view.voice !== "recording") return null;
+    const seconds = Math.min(RECORDER_MAX_SECONDS, Math.max(0, (this.clock.now() - this.recordStartedAt) / 1000));
+    return { seconds, maxSeconds: RECORDER_MAX_SECONDS, level: this.recordLevel };
   }
 
   /** Pause button, space bar. Only inside a version. */
@@ -472,7 +584,7 @@ export class PlayerSession {
     if (!isVersionView(view) || this.paused) return;
     this.paused = true;
     this.timer?.pause();
-    this.setView({ ...view, paused: true });
+    this.setView({ ...this.withoutRecording(view), paused: true });
     this.logVersion("pause", view.node, { reason: "button" });
     await this.audio.pause();
   }
@@ -557,6 +669,18 @@ export class PlayerSession {
     void this.answers.flush();
   }
 
+  /**
+   * The page is hidden (another tab or app, the screen locked) or closed: an open or opening
+   * microphone is released and the loop comes back up, so nothing records in the background and
+   * no recording is sent by the 20 second limit. A talk call already sent goes on. Survey answers
+   * that still wait are sent (sendWaitingAnswers).
+   */
+  pageHidden(): void {
+    const view = this.current;
+    if (view.screen === "talk" && view.voice !== "idle") this.setView(this.withoutRecording(view));
+    this.sendWaitingAnswers();
+  }
+
   /** Desktop keyboard (PRD 14.3): space pauses or resumes, 1 to 3 pick the nth visible option. */
   handleKey(key: string): boolean {
     const view = this.current;
@@ -571,7 +695,7 @@ export class PlayerSession {
       const option = view.options[position];
       return option !== undefined && this.choose(option.index);
     }
-    if (view.screen === "talk") {
+    if (view.screen === "talk" && view.panel === "tap") {
       const option = view.options[position];
       return option !== undefined && this.tapOption(option.index);
     }
@@ -582,6 +706,7 @@ export class PlayerSession {
   dispose(): void {
     this.epoch += 1;
     this.cancelTimer();
+    this.dropTalkInput();
     this.unsubscribeAudio();
     this.audio.stopAll();
     void this.events.flush();
@@ -752,6 +877,15 @@ export class PlayerSession {
   private startTalk(node: string): void {
     const { story, runtime } = this.required();
     const talk = nodeOf(story.manifest, node) as TalkNode;
+    const recorder = this.options.recorder;
+    if (this.options.phase === 2 && recorder !== undefined && !recorder.supported && !this.micBlocked) {
+      // This browser cannot record (old Safari, page not on https): say so once, for the report.
+      this.micBlocked = true;
+      this.logVersion("talk_fallback", node, { mode: "voice", reason: "mic_unavailable", turn: 0 });
+    }
+    const modes = this.talkModes();
+    this.talkPanel = modes[0] as TalkMode;
+    this.talkHistory = [];
     this.setView({
       ...this.versionScreen(node),
       screen: "talk",
@@ -759,19 +893,195 @@ export class PlayerSession {
       goal: talk.goal,
       options: [],
       waiting: true,
-      // M5: add "voice" and "text" in phase 2, once /api/talk and the recorder exist.
-      modes: ["tap"],
+      modes,
+      panel: this.talkPanel,
+      voice: "idle",
+      thinking: false,
+      notice: null,
     });
     this.logVersion("talk_start", node);
     this.audio.prefetch(story.upcoming(node, runtime.variant));
   }
 
+  /** Phase 1: tap only. Phase 2: voice first, then text and tap; no voice without a microphone. */
+  private talkModes(): TalkMode[] {
+    if (this.options.phase !== 2) return ["tap"];
+    const recorder = this.options.recorder;
+    return recorder !== undefined && recorder.supported && !this.micBlocked ? ["voice", "text", "tap"] : ["tap", "text"];
+  }
+
   private showTapOptions(node: string, options: VisibleTapOption[], epoch: number): void {
     const view = this.current;
     if (view.screen !== "talk" || view.node !== node) return;
-    this.setView({ ...view, options, waiting: false });
+    // A new turn: back to the input the listener picked, and no notice of the turn before.
+    this.setView({ ...view, options, waiting: false, thinking: false, voice: "idle", panel: this.talkPanel, notice: null });
+    this.startIdleWait(node, epoch);
+  }
+
+  private startIdleWait(node: string, epoch: number): void {
     const talk = nodeOf(this.required().story.manifest, node) as TalkNode;
     if (talk.idle !== null) this.startWait(talk.idle.after, epoch);
+  }
+
+  /** The input of a tap, or the answer of /api/talk: the runtime gives the reply and what follows. */
+  private applyTalkInput(intent: string, source: InputSource, details: TalkInputDetails): boolean {
+    const view = this.current;
+    const runtime = this.runtime;
+    if (view.screen !== "talk" || runtime === null) return false;
+    let actions: Action[];
+    try {
+      actions = runtime.talkInput(intent, source);
+    } catch (error) {
+      console.error(error);
+      return false;
+    }
+    this.cancelTimer();
+    this.setView({ ...view, waiting: true, thinking: false, notice: null });
+    const step = runtime.lastTalkStep;
+    if (step !== null) {
+      // Never what the listener said or typed: only the server keeps that, with consent (PRD 17.4).
+      const data: Record<string, unknown> = {
+        mode: source,
+        input: step.input,
+        intent: step.intent,
+        else_applied: step.else_applied,
+        turn: step.turn,
+        confidence: details.confidence ?? null,
+        latency_ms: details.latencyMs ?? null,
+      };
+      if (details.option !== undefined) data.option = details.option;
+      if (details.reason !== undefined && details.reason !== null) data.reason = details.reason;
+      this.logVersion("talk_turn", view.node, data);
+      if (step.ended && step.outcome !== null) this.logVersion("talk_outcome", view.node, { outcome: step.outcome, turns: step.turn });
+      this.talkHistory.push({ input: (details.input ?? "").slice(0, TALK_MAX_HISTORY_INPUT_CHARS), reply: step.reply });
+    }
+    void this.run(actions, this.epoch);
+    return true;
+  }
+
+  private recordingStarted(call: number): void {
+    const view = this.current;
+    if (call !== this.talkCall || view.screen !== "talk" || view.voice !== "starting") {
+      this.options.recorder?.cancel();
+      return;
+    }
+    this.audio.duckLoop(RECORDING_DUCK_DB);
+    this.recordStartedAt = this.clock.now();
+    this.recordTimer = this.clock.setTimeout(() => {
+      this.recordTimer = null;
+      this.stopRecording();
+    }, RECORDER_MAX_SECONDS * 1000);
+    this.setView({ ...view, voice: "recording" });
+  }
+
+  private recordingFailed(call: number, error: unknown): void {
+    const view = this.current;
+    const code = error instanceof RecorderError ? error.code : "failed";
+    if (call !== this.talkCall || code === "cancelled" || view.screen !== "talk") return;
+    if (code !== "failed") console.warn(`microphone: ${code}`);
+    else console.error(error);
+    const turn = this.runtime?.snapshot().turn ?? 0;
+    if (code === "denied" || code === "unavailable") {
+      this.micBlocked = true;
+      this.talkPanel = "tap";
+      this.logVersion("talk_fallback", view.node, { mode: "voice", reason: code === "denied" ? "mic_denied" : "mic_unavailable", turn });
+      this.setView({ ...view, voice: "idle", modes: this.talkModes(), panel: "tap", notice: "mic_blocked" });
+    } else {
+      this.logVersion("talk_fallback", view.node, { mode: "voice", reason: "mic_failed", turn });
+      this.setView({ ...view, voice: "idle", panel: "tap", notice: "fallback" });
+    }
+    this.startIdleWait(view.node, this.epoch);
+  }
+
+  /**
+   * Send one voice or text input to /api/talk and act on the answer. The 6 second limit runs from
+   * the end of the input; after it, the call is aborted and a late answer is ignored.
+   */
+  private async sendTalk(call: number, mode: "voice" | "text", input: Promise<TalkInput>, endedAt: number): Promise<void> {
+    const { story, runtime } = this.required();
+    const epoch = this.epoch;
+    const snapshot = runtime.snapshot();
+    const node = snapshot.node;
+    const meta: TalkMeta = {
+      story_id: story.manifest.story.id,
+      node,
+      turn: snapshot.turn,
+      flags: snapshot.flags,
+      history: this.talkHistory.slice(-TALK_MAX_HISTORY),
+    };
+    const controller = new AbortController();
+    this.talkAbort = controller;
+    let timer: unknown = null;
+    const timeout = new Promise<"timeout">((resolve) => {
+      timer = this.clock.setTimeout(() => resolve("timeout"), TALK_TIMEOUT_MS);
+    });
+    const answer = (async (): Promise<TalkCallResult | "recorder_failed"> => {
+      let body: TalkInput;
+      try {
+        body = await input;
+      } catch (error) {
+        console.error(error);
+        return "recorder_failed";
+      }
+      return this.api.talk(meta, body, controller.signal);
+    })();
+    const result = await Promise.race([answer, timeout]);
+    this.clock.clearTimeout(timer);
+    if (result === "timeout") controller.abort();
+    if (this.talkAbort === controller) this.talkAbort = null;
+
+    const view = this.current;
+    if (epoch !== this.epoch || call !== this.talkCall || view.screen !== "talk" || view.node !== node) return;
+    const latencyMs = Math.max(0, Math.round(this.clock.now() - endedAt));
+    if (result === "timeout" || result === "recorder_failed") {
+      this.talkFallback(mode, result, null, latencyMs);
+    } else if (!result.ok) {
+      this.talkFallback(mode, result.reason, result.status, latencyMs);
+    } else if (result.response.fallback || result.response.intent === null) {
+      this.talkFallback(mode, result.response.reason ?? "fallback", 200, latencyMs);
+    } else {
+      const { intent, confidence, transcript, reason } = result.response;
+      const applied = this.applyTalkInput(intent, mode, { confidence, latencyMs, input: transcript, reason });
+      if (!applied) this.talkFallback(mode, "bad_answer", 200, latencyMs);
+    }
+  }
+
+  /** PRD 14.6: the tap options replace the voice or text input for this turn. */
+  private talkFallback(mode: "voice" | "text", reason: string, status: number | null, latencyMs: number | null): void {
+    const view = this.current;
+    if (view.screen !== "talk") return;
+    const data: Record<string, unknown> = { mode, reason, turn: this.runtime?.snapshot().turn ?? 0, latency_ms: latencyMs };
+    if (status !== null) data.status = status;
+    this.logVersion("talk_fallback", view.node, data);
+    this.setView({ ...view, waiting: false, thinking: false, voice: "idle", panel: "tap", notice: "fallback" });
+    this.startIdleWait(view.node, this.epoch);
+  }
+
+  private clearRecordTimer(): void {
+    if (this.recordTimer !== null) this.clock.clearTimeout(this.recordTimer);
+    this.recordTimer = null;
+  }
+
+  /** Release the microphone and forget a talk call in progress (end of a version, dispose). */
+  private dropTalkInput(): void {
+    this.talkCall += 1;
+    this.clearRecordTimer();
+    this.options.recorder?.cancel();
+    this.talkAbort?.abort();
+    this.talkAbort = null;
+  }
+
+  /**
+   * A pause or an interruption while the microphone is open drops the recording: the microphone
+   * is released and the loop comes back up. The listener speaks again after « Reprendre ».
+   */
+  private withoutRecording<V extends SessionView>(view: V): V {
+    if (view.screen !== "talk" || (view as TalkView).voice === "idle") return view;
+    this.talkCall += 1;
+    this.clearRecordTimer();
+    this.options.recorder?.cancel();
+    this.audio.duckLoop(0);
+    return { ...view, voice: "idle" };
   }
 
   /** Reprompt (choice) or idle line (talk) after `seconds` without input. The runtime plays each once. */
@@ -822,6 +1132,7 @@ export class PlayerSession {
 
   private endVersion(): void {
     this.cancelTimer();
+    this.dropTalkInput();
     this.audio.stopAll();
     void this.events.flush();
     if (this.version === 1 && this.variants !== null) this.prefetchVersionStart(this.variants[1]);
@@ -866,7 +1177,7 @@ export class PlayerSession {
       this.paused = true;
       this.interrupted = true;
       this.timer?.pause();
-      this.setView({ ...view, paused: true, interrupted: true });
+      this.setView({ ...this.withoutRecording(view), paused: true, interrupted: true });
       this.logVersion("pause", view.node, { reason: "interruption" });
     } else if (event.state === "running" && this.interrupted) {
       // The system gave the audio back by itself.
@@ -881,6 +1192,7 @@ export class PlayerSession {
   private fail(code: string, error: unknown): void {
     console.error(error);
     this.cancelTimer();
+    this.dropTalkInput();
     this.logSession("error", { code, message: String((error as Error)?.message ?? error).slice(0, 300) });
     this.audio.stopAll();
     this.setView({ screen: "error", code });

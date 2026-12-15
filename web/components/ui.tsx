@@ -132,3 +132,21 @@ export function SoundBars({ active }: { active: boolean }) {
     </span>
   );
 }
+
+export function MicIcon({ className = "size-10" }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} aria-hidden={true} focusable={false} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+      <rect x="9" y="3" width="6" height="11.5" rx="3" fill="currentColor" stroke="none" />
+      <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0" />
+      <path d="M12 18v3" />
+    </svg>
+  );
+}
+
+export function StopIcon({ className = "size-10" }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} {...iconProps}>
+      <rect x="6" y="6" width="12" height="12" rx="2" />
+    </svg>
+  );
+}

@@ -27,6 +27,11 @@ export {
   type TimedCaption,
   type SpokenCaption,
   type TalkMode,
+  type TalkNotice,
+  type VoiceState,
+  TALK_TIMEOUT_MS,
+  RECORDING_DUCK_DB,
+  RECORDER_MAX_SECONDS,
   type EmailStatus,
   type WelcomeError,
 } from "./session";

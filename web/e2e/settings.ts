@@ -12,3 +12,10 @@ export const E2E_BASE_URL = `http://127.0.0.1:${E2E_PORT}`;
 export const E2E_TOKEN = "e2e-dry-run";
 export const E2E_TESTER = "EVAL-E2E";
 export const STORY_ID = "ep00-la-crue";
+
+/**
+ * Phase 2 (Test 2, the talk scenes with the microphone): a second server on the same build, with
+ * TEST_PHASE=2. Each server keeps its own in-memory store.
+ */
+export const E2E_PHASE2_PORT = 3101;
+export const E2E_PHASE2_BASE_URL = `http://127.0.0.1:${E2E_PHASE2_PORT}`;

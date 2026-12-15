@@ -3,9 +3,11 @@
  *
  *   captionAt(captions, position)   the caption of a segment at a position in seconds
  *   announcement(view)              what the aria-live region says when the screen changes
+ *   talkStatus(view)                the line under the goal of a talk scene (whose turn it is)
+ *   clockText(seconds)              "0:07", for the recording timer
  */
 
-import type { SessionView, TimedCaption } from "@/lib/player";
+import type { SessionView, TalkView, TimedCaption } from "@/lib/player";
 import { COPY } from "./copy";
 import { fr } from "./typography";
 
@@ -42,8 +44,7 @@ export function announcement(view: SessionView): string {
       if (view.paused) return fr(`${version}. ${view.interrupted ? v.interruptedTitle : v.pausedTitle}.`);
       if (view.screen === "listen") return fr(version);
       if (view.screen === "choice") return fr(`${version}. ${COPY.choice.title} : ${view.prompt}`);
-      const turn = view.waiting ? COPY.talk.speaking(view.character) : COPY.talk.yourTurn;
-      return fr(`${version}. ${COPY.talk.title}. ${turn}`);
+      return fr(`${version}. ${COPY.talk.title}. ${talkStatus(view)}`);
     }
     case "ending":
       return fr(COPY.ending.label(view.version));
@@ -56,4 +57,35 @@ export function announcement(view: SessionView): string {
     case "error":
       return fr(COPY.error.title);
   }
+}
+
+/**
+ * Whose turn it is in a talk scene, and what the listener can do: the line under the goal. When the
+ * tap options replaced the microphone or the field, the line says why instead (talkNotice).
+ */
+export function talkStatus(view: TalkView): string {
+  const t = COPY.talk;
+  if (view.thinking) return t.thinking(view.character);
+  if (view.waiting) return t.speaking(view.character);
+  const notice = talkNotice(view);
+  if (notice !== "") return notice;
+  if (view.panel === "voice") {
+    if (view.voice === "starting") return t.opening;
+    if (view.voice === "recording") return t.listening;
+    return t.yourTurnVoice;
+  }
+  return view.panel === "text" ? t.yourTurnText : t.yourTurn;
+}
+
+/** Why the tap options replaced the microphone or the text field, or "". */
+export function talkNotice(view: TalkView): string {
+  if (view.notice === "fallback") return COPY.talk.fallback;
+  if (view.notice === "mic_blocked") return COPY.talk.micBlocked;
+  return "";
+}
+
+/** Seconds as m:ss, for the recording timer: 7 gives "0:07". */
+export function clockText(seconds: number): string {
+  const whole = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 }

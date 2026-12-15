@@ -7,20 +7,28 @@
  *   await api.postEvents(batch);    // "ok" | "failed" | "rejected", never throws
  *   await api.postSurvey(answers);  // "ok" | "failed" | "rejected", never throws
  *   await api.signup(email);        // true when stored, never throws
+ *   await api.talk(meta, { text }, signal);  // one talk input (M5): TalkCallResult, never throws
  *
  * Every call sends the token header; every call after startSession also sends the session header.
  * A network error, a 408, a 429 or a 5xx is retried once after one second. Other errors (400, 401,
  * 403, 413) are not retried: they are bugs or a closed link, and sending again would not help.
+ * A talk call is never retried: the listener waits for it, and after 6 seconds the session shows
+ * the tap options instead (PRD 14.6).
  */
 
 import {
   AB_ORDERS,
+  isIntentId,
   isOneOf,
+  isPlainObject,
   isUuid,
+  TALK_REASONS,
   type AbOrder,
   type EventInput,
   type Platform,
   type SurveyAnswerInput,
+  type TalkMeta,
+  type TalkResponse,
 } from "@/lib/server/contract";
 import { sleep, systemClock, type Clock } from "./clock";
 
@@ -41,12 +49,44 @@ export class ApiCallError extends Error {
   }
 }
 
+/** One talk input for POST /api/talk: the WAV of the recorder, or the typed text. */
+export type TalkInput = { audio: Uint8Array<ArrayBuffer> } | { text: string };
+
+/**
+ * The result of a talk call. `ok: false` means the player shows the tap options for this turn
+ * (PRD 14.6): `reason` says why, for the talk_fallback event.
+ *   network_error  no answer (offline, aborted by the 6 second limit)
+ *   rate_limited   429: 30 calls per session or 6 per minute
+ *   http_error     any other status but 200
+ *   bad_answer     a 200 whose body is not a TalkResponse
+ */
+export type TalkCallResult =
+  | { ok: true; response: TalkResponse }
+  | { ok: false; reason: "network_error" | "rate_limited" | "http_error" | "bad_answer"; status: number | null };
+
 /** What the session flow needs from the API (a fake can stand in for tests). */
 export interface SessionApi {
   startSession(platform: Platform, abOrder?: AbOrder): Promise<{ session_id: string; ab_order: AbOrder }>;
   /** "failed" (network, 5xx) may be sent again later; "rejected" (4xx) would be refused again. */
   postSurvey(answers: SurveyAnswerInput[]): Promise<SendResult>;
   signup(email: string): Promise<boolean>;
+  /** POST /api/talk (M5). Never throws; `signal` aborts the request. */
+  talk(meta: TalkMeta, input: TalkInput, signal?: AbortSignal): Promise<TalkCallResult>;
+}
+
+/** The fields of a 200 answer of /api/talk that the player reads (lib/server/contract.ts). */
+export function isTalkResponse(value: unknown): value is TalkResponse {
+  if (!isPlainObject(value)) return false;
+  const { transcript, intent, confidence, fallback, reason, latency_ms } = value;
+  return (
+    typeof transcript === "string" &&
+    (intent === null || isIntentId(intent)) &&
+    typeof confidence === "number" &&
+    Number.isFinite(confidence) &&
+    typeof fallback === "boolean" &&
+    (reason === null || reason === undefined || isOneOf(TALK_REASONS, reason)) &&
+    isPlainObject(latency_ms)
+  );
 }
 
 export interface PlayerApiOptions {
@@ -101,6 +141,33 @@ export class PlayerApi implements SessionApi {
 
   async signup(email: string): Promise<boolean> {
     return (await this.post("/api/signup", { email })).result === "ok";
+  }
+
+  /**
+   * POST /api/talk: a multipart form with `meta` and `audio` (WAV) or `text`. fetch sets the
+   * multipart Content-Type with its boundary, so no content-type header here.
+   */
+  async talk(meta: TalkMeta, input: TalkInput, signal?: AbortSignal): Promise<TalkCallResult> {
+    if (this.sessionId === null) return { ok: false, reason: "http_error", status: null };
+    const form = new FormData();
+    form.set("meta", JSON.stringify(meta));
+    if ("audio" in input) form.set("audio", new Blob([input.audio], { type: "audio/wav" }), "speech.wav");
+    else form.set("text", input.text);
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.baseUrl}/api/talk`, {
+        method: "POST",
+        headers: { [TOKEN_HEADER]: this.token, [SESSION_HEADER]: this.sessionId },
+        body: form,
+        signal,
+      });
+    } catch {
+      return { ok: false, reason: "network_error", status: null };
+    }
+    if (response.status === 429) return { ok: false, reason: "rate_limited", status: 429 };
+    if (response.status !== 200) return { ok: false, reason: "http_error", status: response.status };
+    const json: unknown = await response.json().catch(() => null);
+    return isTalkResponse(json) ? { ok: true, response: json } : { ok: false, reason: "bad_answer", status: 200 };
   }
 
   private async post(
