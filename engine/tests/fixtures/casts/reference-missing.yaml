@@ -1,0 +1,10 @@
+NARRATOR:
+  display: "Narrateur"
+  engine: voxtral
+  voice: fr_female
+  spatial: head
+
+BASTIEN:
+  display: "Bastien"
+  engine: chatterbox
+  reference: "voices/bastien.wav"

@@ -1,0 +1,967 @@
+{
+  "schema": "earscape.talk-rules-cases/1",
+  "description": "Test vectors for the turn algorithm of PRD 11.9. Run by engine/tests (pytest, score/talk.py) and web/tests (vitest, lib/runtime/talk.ts). For each case, start from state {flags, turn: 0, not_understood_used: false, ended: false} and apply each input in order. An input is an intent id, 'off_topic' or 'not_understood'. After each input, the result must equal the expected step: intent is the effective intent after 'else' replacement (or 'not_understood' for the first one), reply is the reply id played ('not_understood' for the not_understood clip), turn is the number of turns counted so far, flags is the sorted list of true flags, ended/outcome/next say whether the talk ended and where it goes. Set is applied before unset.",
+  "talks": {
+    "bastien": {
+      "flags": [
+        "clue_lantern",
+        "clue_lullaby",
+        "need_found"
+      ],
+      "max_turns": 3,
+      "intents": [
+        {
+          "id": "order",
+          "reply": "r_order",
+          "requires": null,
+          "else": null,
+          "set": [],
+          "unset": [],
+          "outcome": null,
+          "critical": false
+        },
+        {
+          "id": "village",
+          "reply": "r_village",
+          "requires": null,
+          "else": null,
+          "set": [],
+          "unset": [],
+          "outcome": null,
+          "critical": false
+        },
+        {
+          "id": "open_question",
+          "reply": "r_reveal",
+          "requires": null,
+          "else": null,
+          "set": [
+            "need_found"
+          ],
+          "unset": [],
+          "outcome": null,
+          "critical": false
+        },
+        {
+          "id": "clue",
+          "reply": "r_clue",
+          "requires": "clue_lantern || clue_lullaby",
+          "else": "off_topic",
+          "set": [
+            "need_found"
+          ],
+          "unset": [],
+          "outcome": null,
+          "critical": false
+        },
+        {
+          "id": "fit_proposal",
+          "reply": "r_accept",
+          "requires": "need_found || clue_lantern || clue_lullaby",
+          "else": "generic_proposal",
+          "set": [
+            "need_found"
+          ],
+          "unset": [],
+          "outcome": "success",
+          "critical": true
+        },
+        {
+          "id": "generic_proposal",
+          "reply": "r_generic",
+          "requires": null,
+          "else": null,
+          "set": [],
+          "unset": [],
+          "outcome": null,
+          "critical": false
+        }
+      ],
+      "off_topic_reply": "r_off_topic",
+      "end_rules": [
+        {
+          "if": "need_found",
+          "outcome": "partial"
+        },
+        {
+          "if": null,
+          "outcome": "failure"
+        }
+      ],
+      "outcomes": {
+        "success": "end-success",
+        "partial": "end-partial",
+        "failure": "end-failure"
+      }
+    },
+    "chain": {
+      "flags": [
+        "x",
+        "y",
+        "z"
+      ],
+      "max_turns": 2,
+      "intents": [
+        {
+          "id": "a",
+          "reply": "ra",
+          "requires": "x",
+          "else": "b",
+          "set": [],
+          "unset": [],
+          "outcome": null,
+          "critical": false
+        },
+        {
+          "id": "b",
+          "reply": "rb",
+          "requires": "y",
+          "else": "c",
+          "set": [],
+          "unset": [],
+          "outcome": null,
+          "critical": false
+        },
+        {
+          "id": "c",
+          "reply": "rc",
+          "requires": null,
+          "else": null,
+          "set": [
+            "z"
+          ],
+          "unset": [],
+          "outcome": null,
+          "critical": false
+        },
+        {
+          "id": "d",
+          "reply": "rd",
+          "requires": null,
+          "else": null,
+          "set": [
+            "y"
+          ],
+          "unset": [
+            "x"
+          ],
+          "outcome": null,
+          "critical": false
+        },
+        {
+          "id": "e",
+          "reply": "re",
+          "requires": "z",
+          "else": "off_topic",
+          "set": [],
+          "unset": [],
+          "outcome": "failure",
+          "critical": true
+        },
+        {
+          "id": "f",
+          "reply": "rf",
+          "requires": null,
+          "else": null,
+          "set": [
+            "x"
+          ],
+          "unset": [],
+          "outcome": "partial",
+          "critical": false
+        },
+        {
+          "id": "g",
+          "reply": "rg",
+          "requires": null,
+          "else": null,
+          "set": [
+            "x"
+          ],
+          "unset": [
+            "x"
+          ],
+          "outcome": null,
+          "critical": false
+        }
+      ],
+      "off_topic_reply": "r_off",
+      "end_rules": [
+        {
+          "if": "z && !x",
+          "outcome": "success"
+        },
+        {
+          "if": null,
+          "outcome": "partial"
+        }
+      ],
+      "outcomes": {
+        "success": "n_success",
+        "partial": "n_partial",
+        "failure": "n_failure"
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "b01",
+      "talk": "bastien",
+      "description": "question then fitting proposal: success",
+      "flags": [],
+      "inputs": [
+        "open_question",
+        "fit_proposal"
+      ],
+      "steps": [
+        {
+          "input": "open_question",
+          "intent": "open_question",
+          "else_applied": false,
+          "reply": "r_reveal",
+          "outcome": null,
+          "ended": false,
+          "next": null,
+          "turn": 1,
+          "flags": [
+            "need_found"
+          ]
+        },
+        {
+          "input": "fit_proposal",
+          "intent": "fit_proposal",
+          "else_applied": false,
+          "reply": "r_accept",
+          "outcome": "success",
+          "ended": true,
+          "next": "end-success",
+          "turn": 1,
+          "flags": [
+            "need_found"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "b02",
+      "talk": "bastien",
+      "description": "proposal without any clue or need found: else generic_proposal",
+      "flags": [],
+      "inputs": [
+        "fit_proposal"
+      ],
+      "steps": [
+        {
+          "input": "fit_proposal",
+          "intent": "generic_proposal",
+          "else_applied": true,
+          "reply": "r_generic",
+          "outcome": null,
+          "ended": false,
+          "next": null,
+          "turn": 1,
+          "flags": []
+        }
+      ]
+    },
+    {
+      "id": "b03",
+      "talk": "bastien",
+      "description": "clue without clue flags: else off_topic",
+      "flags": [],
+      "inputs": [
+        "clue"
+      ],
+      "steps": [
+        {
+          "input": "clue",
+          "intent": "off_topic",
+          "else_applied": true,
+          "reply": "r_off_topic",
+          "outcome": null,
+          "ended": false,
+          "next": null,
+          "turn": 1,
+          "flags": []
+        }
+      ]
+    },
+    {
+      "id": "b04",
+      "talk": "bastien",
+      "description": "lantern clue then proposal: success",
+      "flags": [
+        "clue_lantern"
+      ],
+      "inputs": [
+        "clue",
+        "fit_proposal"
+      ],
+      "steps": [
+        {
+          "input": "clue",
+          "intent": "clue",
+          "else_applied": false,
+          "reply": "r_clue",
+          "outcome": null,
+          "ended": false,
+          "next": null,
+          "turn": 1,
+          "flags": [
+            "clue_lantern",
+            "need_found"
+          ]
+        },
+        {
+          "input": "fit_proposal",
+          "intent": "fit_proposal",
+          "else_applied": false,
+          "reply": "r_accept",
+          "outcome": "success",
+          "ended": true,
+          "next": "end-success",
+          "turn": 1,
+          "flags": [
+            "clue_lantern",
+            "need_found"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "b05",
+      "talk": "bastien",
+      "description": "three turns without need_found: failure",
+      "flags": [],
+      "inputs": [
+        "order",
+        "village",
+        "order"
+      ],
+      "steps": [
+        {
+          "input": "order",
+          "intent": "order",
+          "else_applied": false,
+          "reply": "r_order",
+          "outcome": null,
+          "ended": false,
+          "next": null,
+          "turn": 1,
+          "flags": []
+        },
+        {
+          "input": "village",
+          "intent": "village",
+          "else_applied": false,
+          "reply": "r_village",
+          "outcome": null,
+          "ended": false,
+          "next": null,
+          "turn": 2,
+          "flags": []
+        },
+        {
+          "input": "order",
+          "intent": "order",
+          "else_applied": false,
+          "reply": "r_order",
+          "outcome": "failure",
+          "ended": true,
+          "next": "end-failure",
+          "turn": 3,
+          "flags": []
+        }
+      ]
+    },
+    {
+      "id": "b06",
+      "talk": "bastien",
+      "description": "need found during the talk: partial",
+      "flags": [],
+      "inputs": [
+        "order",
+        "open_question",
+        "village"
+      ],
+      "steps": [
+        {
+          "input": "order",
+          "intent": "order",
+          "else_applied": false,
+          "reply": "r_order",
+          "outcome": null,
+          "ended": false,
+          "next": null,
+          "turn": 1,
+          "flags": []
+        },
+        {
+          "input": "open_question",
+          "intent": "open_question",
+          "else_applied": false,
+          "reply": "r_reveal",
+          "outcome": null,
+          "ended": false,
+          "next": null,
+          "turn": 2,
+          "flags": [
+            "need_found"
+          ]
+        },
+        {
+          "input": "village",
+          "intent": "village",
+          "else_applied": false,
+          "reply": "r_village",
+          "outcome": "partial",
+          "ended": true,
+          "next": "end-partial",
+          "turn": 3,
+          "flags": [
+            "need_found"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "b07",
+      "talk": "bastien",
+      "description": "second not_understood becomes off_topic and uses a turn",
+      "flags": [],
+      "inputs": [
+        "not_understood",
+        "not_understood",
+        "order",
+        "order"
+      ],
+      "steps": [
+        {
+          "input": "not_understood",
+          "intent": "not_understood",
+          "else_applied": false,
+          "reply": "not_understood",
+          "outcome": null,
+          "ended": false,
+          "next": null,
+          "turn": 0,
+          "flags": []
+        },
+        {
+          "input": "not_understood",
+          "intent": "off_topic",
+          "else_applied": false,
+          "reply": "r_off_topic",
+          "outcome": null,
+          "ended": false,
+          "next": null,
+          "turn": 1,
+          "flags": []
+        },
+        {
+          "input": "order",
+          "intent": "order",
+          "else_applied": false,
+          "reply": "r_order",
+          "outcome": null,
+          "ended": false,
+          "next": null,
+          "turn": 2,
+          "flags": []
+        },
+        {
+          "input": "order",
+          "intent": "order",
+          "else_applied": false,
+          "reply": "r_order",
+          "outcome": "failure",
+          "ended": true,
+          "next": "end-failure",
+          "turn": 3,
+          "flags": []
+        }
+      ]
+    },
+    {
+      "id": "b08",
+      "talk": "bastien",
+      "description": "lullaby clue allows the proposal at once: success on turn 0",
+      "flags": [
+        "clue_lullaby"
+      ],
+      "inputs": [
+        "fit_proposal"
+      ],
+      "steps": [
+        {
+          "input": "fit_proposal",
+          "intent": "fit_proposal",
+          "else_applied": false,
+          "reply": "r_accept",
+          "outcome": "success",
+          "ended": true,
+          "next": "end-success",
+          "turn": 0,
+          "flags": [
+            "clue_lullaby",
+            "need_found"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "b09",
+      "talk": "bastien",
+      "description": "off_topic uses turns: failure",
+      "flags": [],
+      "inputs": [
+        "off_topic",
+        "off_topic",
+        "off_topic"
+      ],
+      "steps": [
+        {
+          "input": "off_topic",
+          "intent": "off_topic",
+          "else_applied": false,
+          "reply": "r_off_topic",
+          "outcome": null,
+          "ended": false,
+          "next": null,
+          "turn": 1,
+          "flags": []
+        },
+        {
+          "input": "off_topic",
+          "intent": "off_topic",
+          "else_applied": false,
+          "reply": "r_off_topic",
+          "outcome": null,
+          "ended": false,
+          "next": null,
+          "turn": 2,
+          "flags": []
+        },
+        {
+          "input": "off_topic",
+          "intent": "off_topic",
+          "else_applied": false,
+          "reply": "r_off_topic",
+          "outcome": "failure",
+          "ended": true,
+          "next": "end-failure",
+          "turn": 3,
+          "flags": []
+        }
+      ]
+    },
+    {
+      "id": "b10",
+      "talk": "bastien",
+      "description": "need found on the last but one turn: partial",
+      "flags": [
+        "clue_lantern"
+      ],
+      "inputs": [
+        "generic_proposal",
+        "open_question",
+        "order"
+      ],
+      "steps": [
+        {
+          "input": "generic_proposal",
+          "intent": "generic_proposal",
+          "else_applied": false,
+          "reply": "r_generic",
+          "outcome": null,
+          "ended": false,
+          "next": null,
+          "turn": 1,
+          "flags": [
+            "clue_lantern"
+          ]
+        },
+        {
+          "input": "open_question",
+          "intent": "open_question",
+          "else_applied": false,
+          "reply": "r_reveal",
+          "outcome": null,
+          "ended": false,
+          "next": null,
+          "turn": 2,
+          "flags": [
+            "clue_lantern",
+            "need_found"
+          ]
+        },
+        {
+          "input": "order",
+          "intent": "order",
+          "else_applied": false,
+          "reply": "r_order",
+          "outcome": "partial",
+          "ended": true,
+          "next": "end-partial",
+          "turn": 3,
+          "flags": [
+            "clue_lantern",
+            "need_found"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "c01",
+      "talk": "chain",
+      "description": "else chain a -> b -> c",
+      "flags": [],
+      "inputs": [
+        "a"
+      ],
+      "steps": [
+        {
+          "input": "a",
+          "intent": "c",
+          "else_applied": true,
+          "reply": "rc",
+          "outcome": null,
+          "ended": false,
+          "next": null,
+          "turn": 1,
+          "flags": [
+            "z"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "c02",
+      "talk": "chain",
+      "description": "else chain stops at b when y is true",
+      "flags": [
+        "y"
+      ],
+      "inputs": [
+        "a"
+      ],
+      "steps": [
+        {
+          "input": "a",
+          "intent": "b",
+          "else_applied": true,
+          "reply": "rb",
+          "outcome": null,
+          "ended": false,
+          "next": null,
+          "turn": 1,
+          "flags": [
+            "y"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "c03",
+      "talk": "chain",
+      "description": "requires true: no else",
+      "flags": [
+        "x"
+      ],
+      "inputs": [
+        "a"
+      ],
+      "steps": [
+        {
+          "input": "a",
+          "intent": "a",
+          "else_applied": false,
+          "reply": "ra",
+          "outcome": null,
+          "ended": false,
+          "next": null,
+          "turn": 1,
+          "flags": [
+            "x"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "c04",
+      "talk": "chain",
+      "description": "unset then else chain, end rules give partial",
+      "flags": [
+        "x"
+      ],
+      "inputs": [
+        "d",
+        "a"
+      ],
+      "steps": [
+        {
+          "input": "d",
+          "intent": "d",
+          "else_applied": false,
+          "reply": "rd",
+          "outcome": null,
+          "ended": false,
+          "next": null,
+          "turn": 1,
+          "flags": [
+            "y"
+          ]
+        },
+        {
+          "input": "a",
+          "intent": "b",
+          "else_applied": true,
+          "reply": "rb",
+          "outcome": "partial",
+          "ended": true,
+          "next": "n_partial",
+          "turn": 2,
+          "flags": [
+            "y"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "c05",
+      "talk": "chain",
+      "description": "requires false with default else: off_topic, outcome not applied",
+      "flags": [],
+      "inputs": [
+        "e"
+      ],
+      "steps": [
+        {
+          "input": "e",
+          "intent": "off_topic",
+          "else_applied": true,
+          "reply": "r_off",
+          "outcome": null,
+          "ended": false,
+          "next": null,
+          "turn": 1,
+          "flags": []
+        }
+      ]
+    },
+    {
+      "id": "c06",
+      "talk": "chain",
+      "description": "intent outcome ends the talk without counting a turn",
+      "flags": [
+        "z"
+      ],
+      "inputs": [
+        "e"
+      ],
+      "steps": [
+        {
+          "input": "e",
+          "intent": "e",
+          "else_applied": false,
+          "reply": "re",
+          "outcome": "failure",
+          "ended": true,
+          "next": "n_failure",
+          "turn": 0,
+          "flags": [
+            "z"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "c07",
+      "talk": "chain",
+      "description": "end rules see the flags set on the last turn: success",
+      "flags": [],
+      "inputs": [
+        "c",
+        "c"
+      ],
+      "steps": [
+        {
+          "input": "c",
+          "intent": "c",
+          "else_applied": false,
+          "reply": "rc",
+          "outcome": null,
+          "ended": false,
+          "next": null,
+          "turn": 1,
+          "flags": [
+            "z"
+          ]
+        },
+        {
+          "input": "c",
+          "intent": "c",
+          "else_applied": false,
+          "reply": "rc",
+          "outcome": "success",
+          "ended": true,
+          "next": "n_success",
+          "turn": 2,
+          "flags": [
+            "z"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "c08",
+      "talk": "chain",
+      "description": "set then unset across turns: success",
+      "flags": [
+        "x"
+      ],
+      "inputs": [
+        "c",
+        "d"
+      ],
+      "steps": [
+        {
+          "input": "c",
+          "intent": "c",
+          "else_applied": false,
+          "reply": "rc",
+          "outcome": null,
+          "ended": false,
+          "next": null,
+          "turn": 1,
+          "flags": [
+            "x",
+            "z"
+          ]
+        },
+        {
+          "input": "d",
+          "intent": "d",
+          "else_applied": false,
+          "reply": "rd",
+          "outcome": "success",
+          "ended": true,
+          "next": "n_success",
+          "turn": 2,
+          "flags": [
+            "y",
+            "z"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "c09",
+      "talk": "chain",
+      "description": "outcome partial with set",
+      "flags": [],
+      "inputs": [
+        "f"
+      ],
+      "steps": [
+        {
+          "input": "f",
+          "intent": "f",
+          "else_applied": false,
+          "reply": "rf",
+          "outcome": "partial",
+          "ended": true,
+          "next": "n_partial",
+          "turn": 0,
+          "flags": [
+            "x"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "c10",
+      "talk": "chain",
+      "description": "not_understood once, then a second one becomes off_topic",
+      "flags": [],
+      "inputs": [
+        "not_understood",
+        "c",
+        "not_understood"
+      ],
+      "steps": [
+        {
+          "input": "not_understood",
+          "intent": "not_understood",
+          "else_applied": false,
+          "reply": "not_understood",
+          "outcome": null,
+          "ended": false,
+          "next": null,
+          "turn": 0,
+          "flags": []
+        },
+        {
+          "input": "c",
+          "intent": "c",
+          "else_applied": false,
+          "reply": "rc",
+          "outcome": null,
+          "ended": false,
+          "next": null,
+          "turn": 1,
+          "flags": [
+            "z"
+          ]
+        },
+        {
+          "input": "not_understood",
+          "intent": "off_topic",
+          "else_applied": false,
+          "reply": "r_off",
+          "outcome": "success",
+          "ended": true,
+          "next": "n_success",
+          "turn": 2,
+          "flags": [
+            "z"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "c11",
+      "talk": "chain",
+      "description": "set is applied before unset on the same intent",
+      "flags": [],
+      "inputs": [
+        "g",
+        "off_topic"
+      ],
+      "steps": [
+        {
+          "input": "g",
+          "intent": "g",
+          "else_applied": false,
+          "reply": "rg",
+          "outcome": null,
+          "ended": false,
+          "next": null,
+          "turn": 1,
+          "flags": []
+        },
+        {
+          "input": "off_topic",
+          "intent": "off_topic",
+          "else_applied": false,
+          "reply": "r_off",
+          "outcome": "partial",
+          "ended": true,
+          "next": "n_partial",
+          "turn": 2,
+          "flags": []
+        }
+      ]
+    }
+  ]
+}

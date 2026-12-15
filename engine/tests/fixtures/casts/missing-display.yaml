@@ -1,0 +1,9 @@
+NARRATOR:
+  display: "Narrateur"
+  engine: voxtral
+  voice: fr_female
+  spatial: head
+
+BASTIEN:
+  engine: voxtral
+  voice: fr_male
