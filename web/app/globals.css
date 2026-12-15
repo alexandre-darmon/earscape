@@ -25,3 +25,57 @@ body {
   background: var(--background);
   color: var(--foreground);
 }
+
+/* Phones: no grey flash on tap, and no double-tap zoom delay on controls. */
+html {
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+}
+
+button,
+label,
+input,
+textarea {
+  touch-action: manipulation;
+}
+
+/* Visible focus for keyboard users on every control (PRD 17.6). */
+:where(a, button, input, textarea, select, summary):focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: 3px;
+}
+
+/* Inputs show their focus with the border too, as they keep a ring while typing. */
+:where(input:not([type="checkbox"], [type="radio"]), textarea):focus {
+  border-color: var(--foreground);
+}
+
+/* The sound indicator of the headphone check. */
+@keyframes sound-bar {
+  0%,
+  100% {
+    height: 0.25rem;
+  }
+  50% {
+    height: 1.25rem;
+  }
+}
+
+.sound-bar {
+  height: 0.25rem;
+  animation: sound-bar 0.9s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .sound-bar {
+    height: 0.75rem;
+  }
+}
