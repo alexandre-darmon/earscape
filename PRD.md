@@ -1214,6 +1214,15 @@ Rough size: M0 to M4 take about 8 working sessions of the agent with the owner r
 | Q52 | With Bluetooth headphones, the microphone may run at 16 or 24 kHz while the recorder's audio context runs at 44.1 or 48 kHz. Is the WAV still right? | Trust the context rate, which the browser resamples to; check with AirPods in spike S4 |
 | Q53 | The report's talk latency counts only turns that got a reply, so inputs that ended in the tap options after 6 s are left out. Count them too? | Keep the metric of the PRD and read it next to the fallback count of each talk; revisit if Test 2 has more than a few timeouts |
 | Q54 | A microphone held by another app counts as missing for the whole session. Offer it again at the next talk? | No: the listener can still type or tap, and a second error would only interrupt again |
+| Q55 | PRD 11.9 reserves `not_understood` and `off_topic` for intent ids only. May a talk reply id use one of them? | Yes: `check` accepts it, and the player tells an author reply named `not_understood` apart from the built-in line |
+| Q56 | A scene without a spoken line has a silent plain segment, so the blocking loudness rows of the render fail. Should `check` refuse it? | No: `check` warns, and the story cannot be published until the scene gets a line |
+| Q57 | After a scene without a spoken line, at which level do its talk clips and reprompts play? | -16 LUFS, the program level, in both variants |
+| Q58 | A cue with `file=` whose file cannot be read: fall back to the next engine, or stop the render? | Stop the render: the owner chose that file. Only a cast member on `file` falls back (Q13) |
+| Q59 | In the CER, is « 1 000 » with a space always one number, even in « les 3 100 mètres »? | Yes: a group of exactly 3 digits after a space joins the number before it |
+| Q60 | Is an API engine for sound effects (for example ElevenLabs) allowed, given D3? | No API engine until the owner says yes |
+| Q61 | Woosh weights are CC BY-NC 4.0. Use Woosh assets if a paid product may follow the tests? | Woosh has no adapter. Add one only if spike S2 shows it clearly beats Stable Audio 3 on short effects, and mark its assets `CC-BY-NC-4.0` |
+| Q62 | SADIE II subject D1 (Neumann KU 100) or D2 (KEMAR), from York or from Zenodo record 12092466? `hrtf.py` downloaded D2 from York and labeled it KU100 | D1 from Zenodo, as the S2 desk research recommends; `spatial.mode` stays `simple` until the owner pins the hash (`docs/setup.md`, section 1) |
+| Q63 | Stable Audio 3 needs a duration, and a one-shot SFX without `dur` has none. Is 5 s, trimmed of silence, right? | Yes: 5 s, then the silence around the sound is cut. The author sets `dur=` when a sound needs more; spike S2 can tune `ONE_SHOT_SECONDS` |
 
 ---
 

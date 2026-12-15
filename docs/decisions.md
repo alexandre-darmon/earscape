@@ -742,3 +742,141 @@ Reason: the end-to-end test must run without any key or model (CLAUDE.md). Real 
 Decision: /api/talk writes a transcript only when `TEST_PHASE` is 2 and the session opted in. Classification works in every phase, so the golden set can still run before Test 2. This refines the decision "Missing keys, failed transcriptions and failed classifications", which said that the route does not read `TEST_PHASE`.
 
 Reason: the phase 1 consent screen has no transcript box and the player always sends false there, so a phase 1 session that says it opted in was made by hand. PRD 17.4 keeps transcripts only with the opt-in the listener saw.
+
+## 2026-12-15: A reply id may be `not_understood`
+
+Decision: the web keeps the author's reply named `not_understood` apart from the talk's built-in not_understood line. The player picks the built-in line by the intent of the step (`not_understood`), not by the reply id. The server's history reader takes a reply of that name first. When a talk has such a reply, the player leaves the built-in line out of the history it sends to /api/talk, since `"not_understood"` there would name the reply. The web does not refuse such a manifest, because `immerscore check` accepts it.
+
+Reason: PRD 11.9 reserves `not_understood` for intent ids only, so a valid story can use it as a reply id. Refusing it in the player alone would break a story that passed the check. The history keeps its shape, so the engine's talk eval is unchanged.
+
+## 2026-12-15: TEST_TOKENS labels are trimmed
+
+Decision: the server trims each tester label of TEST_TOKENS before it uses or stores it. A label such as " EVAL01" is stored as "EVAL01" and counts as an EVAL dry run, as `immerscore` reads it (`is_dry_run_label` trims too).
+
+Reason: both sides must agree on which sessions are dry runs. Otherwise a talk eval run counts in the A/B count and in the Test report, and hits the 30 calls per session limit.
+
+## 2026-12-15: The microphone button keeps the keyboard focus
+
+Decision: while the microphone opens, « Appuie pour parler » is marked `aria-disabled` and ignores taps, instead of being `disabled`. « Écrire plutôt » and « Je ne peux pas parler » stay usable while the microphone opens; switching drops the opening microphone. They stay disabled while it records.
+
+Reason: a disabled button loses the keyboard focus in Chromium, so a second space reached the page and paused the story, which dropped the recording (PRD 14.4: tap again to stop; 17.6: every action by keyboard). A permission prompt left unanswered on a desktop browser must not block the tap options that PRD 14.4 offers to listeners who cannot talk.
+
+## 2026-12-15: The idle line waits again after a dropped recording
+
+Decision: when a pause, an interruption, the page being hidden or a switch of input drops a recording, the talk's idle timer starts again from zero (paused with the story when it is paused). The idle line still plays at most once per talk.
+
+Reason: starting a recording stops the idle timer, and nothing started it again, so the idle line of PRD 11.9 step 7 never played in that turn.
+
+## 2026-12-15: next dev writes no AGENTS.md
+
+Decision: `web/next.config.ts` sets `agentRules: false` and `experimental.agentUpgrade: false`, so `npm run dev` does not write `web/AGENTS.md`.
+
+Reason: Next.js 16 writes that file by default. Git does not ignore it, its text has em dashes and tells agents to commit it, and CLAUDE.md already holds the rules for agents in this repo.
+
+## 2026-12-15: check enforces the manifest contract that render would hit
+
+Decision: `immerscore check` reports a talk reply id that is not snake_case (`^[a-z][a-z0-9_]*$`), as it does for intent ids. It also reports, reachable or not, a choice with fewer than 2 options and a talk with fewer than 2 tap options (the counts in reachable states still apply). A `seed` must be ASCII digits.
+
+Reason: spec/manifest.schema.json requires these on every node, so a story that check accepted failed at the export stage, after the whole generation and mix. A reply id such as `r:order` even crashed the encode stage. `seed=²` crashed check with a traceback instead of one line.
+
+## 2026-12-15: A scene's flag changes are exported as their net effect
+
+Decision: the manifest lists each flag of a scene's `@set` and `@unset` lines in one list only: the last line that names it wins, as `immerscore check` applies them in file order.
+
+Reason: the player applies `set`, then `unset`. A scene with `@unset lantern` then `@set lantern` ended with the flag true for check and false in the player, which then showed a choice with 1 option.
+
+## 2026-12-15: French grouped numbers and decimals in the CER
+
+Decision: before numbers become words, digit groups of 3 after a space, a no-break space or a narrow no-break space join the number before them ("1 000" is "mille", "10 000" is "dix mille"). French decimals are read from their digits ("2,50" is "deux virgule cinquante"); decimals that start with 0 are still read digit by digit.
+
+Reason: each group was spelled alone ("un zéro"), so a correctly spoken line with French thousands failed the 8% CER on every take and the blocking row.
+
+## 2026-12-15: A spoken line planned on the file engine falls back
+
+Decision: an asset planned on `file` without a `file=` cue (a cast member on `file`, PRD 21 Q13) gets the kind's engines of engines.yaml as fallbacks, `file` excluded, and the fallback is reported. A cue with `file=` keeps no fallback: a file the owner chose that cannot be read stops the render.
+
+Reason: Q13's default says the file engine refuses spoken lines and generation falls back to the next TTS engine. A placeholder or a generated sound in place of a chosen recording would hide the problem.
+
+## 2026-12-15: The story language is in the key of engines that read it
+
+Decision: an engine with `uses_lang = True` (Chatterbox) gets the story language in its asset key fields. Other engines' keys are unchanged.
+
+Reason: Chatterbox sends the language to the model (PRD 13.3: the key holds everything that changes the audio). Voxtral's voice already sets the language, and keeping its keys avoids regenerating the lock of the reference story.
+
+## 2026-12-15: Talk clips reach the dialogue level of the mastered scene
+
+Decision: the dialogue level after mastering (`SceneMix.dialogue_lufs`) is measured on the dialogue bus with the gains the master chain applied to the scene (`master.stem_after_chain`: the mastered mix divided by the high-passed mix, per channel and per frame). Talk clips are normalized to it, limited at -1 dBTP, and raised again when the limiter lowered them (up to 4 passes, as the scene master). After a scene without a spoken line, clips aim at -16 LUFS in both variants.
+
+Reason: the old estimate (dialogue bus plus the loudness change of the whole mix) was 3.8 LU too high when loud effects dominate a scene, since the compressor then works on the voice alone. The clip was limited once and never brought back up, so it missed its target and failed the blocking row. The old fallback for a scene without lines gave targets of +5.7 LUFS in rich and -20 LUFS in plain.
+
+## 2026-12-15: check warns about a scene without a spoken line
+
+Decision: `immerscore check` warns when a scene has no spoken line: its plain segment is silent, so the blocking Loudness and Variant match rows of the render fail.
+
+Reason: such a story passed check but could never be published. PRD 11.11 does not forbid the scene, so it is a warning, not an error (open question).
+
+## 2026-12-15: A STOP or a bed timed after the scene end does not happen in that scene
+
+Decision: a STOP or an AMBIENCE or MUSIC replacement whose time is at or after the end of the scene's audio (tail included) is ignored for the bed it would stop: the bed plays to the end, stays in the loop and gets the END fade. A bed that starts after the end is left out of the loop.
+
+Reason: the bed was marked stopped but still played at full level to the last sample, so the loop left it out (silent loop, against D9) and a last scene ended on a cut instead of its fade.
+
+## 2026-12-15: publish runs web/'s own tsx without terminal input
+
+Decision: publish runs `npx --no tsx scripts/upload.ts --dir ../dist/<id> ...` from web/, with no standard input.
+
+Reason: from the repository root npx did not see web/node_modules and downloaded the latest tsx, outside web/package-lock.json, then ran it with the Blob token in its environment. On a terminal it asked "Ok to proceed?" without a newline, so publish looked frozen.
+
+## 2026-12-15: A talk eval of a private golden file stays out of docs/tests/
+
+Decision: `immerscore eval --talk` writes its report to docs/tests/ only when the golden file is under stories/. Otherwise the report goes to `.cache/immerscore/talk-eval/`, and the command says so.
+
+Reason: the report quotes the input of every failed case. PRD 21 Q38 keeps real transcripts out of git with a file under .cache/, and docs/tests/ is committed.
+
+## 2026-12-15: The review page's pick command runs through uv
+
+Decision: review.html copies `uv run --project engine immerscore pick <story> <key> <take>`.
+
+Reason: after `uv sync --project engine` a bare `immerscore` is not on the PATH, so the pasted command failed. The README runs every immerscore command this way, from the repository root.
+
+## 2026-12-15: Stable Audio 3 small is the first sound and music engine
+
+Decision: the `stableaudio3` engine (`engine/immerscore/engines/stableaudio3.py`) runs Stable Audio 3 small through mlx-audio, with only the calls of mlx-audio's model page and of its 0.6.11 source: `mlx_audio.music.load(<model id>)`, then `next(model.generate(text=prompt_en, duration=..., steps=8, seed=seed))`. Kind `sfx` (effects and ambiences) loads `mlx-community/stable-audio-3-small-sfx`, kind `music` loads `mlx-community/stable-audio-3-small-music`. The 44.1 kHz stereo output is resampled to 48 kHz. It installs with `uv sync --project engine --extra stableaudio3` (`mlx-audio[music]>=0.6.11`, Apple Silicon only). `engines.yaml` follows the S2 desk research: `sfx: [stableaudio3, woosh, library, fake]`, `music: [stableaudio3, library, fake]`, `sing: [soulx, file, fake]`. Its lock and manifest license is the short text "Stability AI Community License".
+
+Reason: of the candidates in `docs/spikes/s2-desk-research.md`, only Stable Audio 3 small has a high-confidence Python call from official sources. It runs on the Mac's GPU with the library the Voxtral engine already uses, makes up to 120 s, and its license allows the tests and a small commercial start. The order is a desk result: spike S2 on the owner's Mac confirms it. That license has no SPDX id.
+
+## 2026-12-15: No adapter for Woosh, SoulX-Singer, Stable Audio 3 medium or an API engine
+
+Decision: `woosh` and `soulx` stay in `engines.yaml` as engines without an adapter (their reason says why), Stable Audio 3 medium and Stability's PyTorch package get no adapter, and no API engine is added.
+
+Reason: the desk research rated them medium or low confidence, and an adapter must not guess an API. Woosh needs its own PyTorch environment and makes about 5 s only. SoulX-Singer needs a reference voice, lyrics and notes, not a prompt, so the humming comes from a recording (PRD 19). ElevenLabs has no seed and conflicts with D3 (local models only).
+
+## 2026-12-15: Generation loads one model per engine and kind
+
+Decision: `generate.py` groups missing takes by engine and kind, not by engine alone. An engine serving two kinds (stableaudio3) is loaded, used and unloaded once per kind, each time behind the RAM guard. The engine also refuses a request of another kind than the model it loaded.
+
+Reason: the registry makes one engine instance per kind, and its model id comes from the kind. Grouped by engine alone, the music cues ran on the instance made for the first cue of the list, an ambience, so they would have been generated by the sound effects model.
+
+## 2026-12-15: A one-shot effect without dur is generated at 5 seconds, then trimmed
+
+Decision: Stable Audio 3 needs a duration. A one-shot SFX without `dur` is generated at 5 s, and its leading and trailing silence under -60 dBFS is cut (30 ms kept). A cue with `dur` keeps its exact length. Changing this number or the trim means raising the engine's `version`, so the asset keys change.
+
+Reason: the model fills the length it is given, so the 10 s maximum of a one-shot would make long events and long `wait` cues. Five seconds fits the reference story's effects without `dur` (thunder, bells, a dog, a door); the author sets `dur=` when a sound needs more, and spike S2 can tune the value.
+
+## 2026-12-15: The HRTF file stays unpinned after the S2 desk research
+
+Decision: `engine/immerscore/hrtf.py` is unchanged (SADIE II D2, no SHA-256) and `spatial.mode` stays `simple`.
+
+Reason: the research could not download the file (Zenodo and York were blocked), so its SHA-256 is unverified. It also reports that D2 is the KEMAR and D1 the KU 100, and proposes D1 from Zenodo record 12092466. Both are the owner's call (PRD 21 Q4 and Q20).
+
+## 2026-12-15: The owner's S2 and HRTF steps follow the desk research
+
+Decision: `docs/setup.md` gives the owner a copy-paste script for spike S2 that generates the five test prompts of `docs/spikes/s2-desk-research.md` with Stable Audio 3 small, two seeds each, into `.cache/s2/`, and prints the time, the model's peak memory and the free RAM of each clip. It uses only the mlx-audio calls of the research and of the `stableaudio3` engine. The HRTF step asks the owner to choose the SADIE II head (D1 recommended) before a coding agent changes `hrtf.py`, then to pin the hash. The README license section says "Powered by Stability AI".
+
+Reason: the owner can measure speed, memory and quality without writing code, and the clips stay out of git. The script was checked on Linux against a stand-in for mlx-audio only, so its first run on the Mac is its real test. The Stability AI Community License asks for that credit when a product uses the model.
+
+## 2026-12-15: HRTF file: SADIE II subject D1 (KU 100) from Zenodo
+
+Decision: `engine/immerscore/hrtf.py` downloads `D1_HRIR_SOFA.zip` of SADIE II version 2-2 from Zenodo record 12092466 and keeps `D1_48K_24bit_256tap_FIR_SOFA.sofa`. `SHA256` stays unpinned and `spatial.mode` stays `simple` until the owner checks the download (`docs/setup.md`, section 1). This replaces the earlier entry that left `hrtf.py` unchanged.
+
+Reason: the S2 desk research found that the code downloaded subject D2, which is the KEMAR head, and labeled it KU100. The first decision meant the KU 100, so the code now matches it. Zenodo is the citable version and publishes checksums. Neither host could be reached from the build machine, so the owner's first download is still the real check.
