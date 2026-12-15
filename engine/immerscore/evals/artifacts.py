@@ -52,15 +52,11 @@ def clipping(context: EvalContext) -> list[EvalItem]:
 def loop_seam(context: EvalContext) -> list[EvalItem]:
     """Spectral jump at the loop point of every rich loop (PRD 16.1 "Loop seam", warning).
 
-    The value is `audio/loops.loop_seam_score`: about 0 dB is seamless; SEAM_WARNING_DB (3 dB) or more
-    is reported. The threshold was set in M3 (docs/decisions.md, "Loop seam score").
+    The value is `audio/loops.loop_seam_score` of the mastered loop (from the mix, or the decoded FLAC
+    with `eval --audio`): about 0 dB is seamless; SEAM_WARNING_DB (3 dB) or more is reported. The
+    threshold was set in M3 (docs/decisions.md, "Loop seam score").
     """
     from ..audio.loops import SEAM_WARNING_DB
     from .report import EvalItem
 
-    if context.mix is None:
-        return []
-    return [
-        EvalItem(f"{node} (rich)", loop.seam_db, loop.seam_db < SEAM_WARNING_DB)
-        for node, loop in context.mix.loops.items()
-    ]
+    return [EvalItem(f"{node} (rich)", seam, seam < SEAM_WARNING_DB) for node, seam in context.loop_seams().items()]

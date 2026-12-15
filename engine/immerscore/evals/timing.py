@@ -34,13 +34,11 @@ def longest_gap_seconds(audio: np.ndarray, pauses: list[tuple[float, float]]) ->
 
 
 def silence_gaps(context: EvalContext) -> list[EvalItem]:
-    """One item per mixed segment: its longest silence in seconds."""
+    """One item per mastered segment (mixed, or decoded by `eval --audio`): its longest silence in seconds."""
     from .report import EvalItem
 
-    if context.mix is None:
-        return []
     items = []
-    for (node, variant), scene in context.mix.scenes.items():
-        gap = longest_gap_seconds(scene.audio, scene.timeline.pauses)
+    for (node, variant), segment in context.segment_audio().items():
+        gap = longest_gap_seconds(segment.audio, segment.timeline.pauses)
         items.append(EvalItem(f"{node} ({variant})", gap, gap <= MAX_GAP_S))
     return items

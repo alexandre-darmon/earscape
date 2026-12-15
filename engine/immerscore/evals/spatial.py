@@ -43,13 +43,13 @@ def left_right(context: EvalContext) -> list[EvalItem]:
     from ..audio.io import seconds_to_frames
     from .report import EvalItem
 
-    if context.mix is None or context.mixer is None:
+    if context.mixer is None:
         return []
     items = []
-    for (node, variant), scene in context.mix.scenes.items():
+    for (node, variant), segment in context.segment_audio().items():
         if variant != "rich":
             continue
-        for source in scene.timeline.cues():
+        for source in segment.timeline.cues():
             if source.continuous or source.trajectory is None or source.head or source.length <= 0:
                 continue
             frames = seconds_to_frames(source.length)

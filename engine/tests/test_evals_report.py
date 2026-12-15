@@ -40,6 +40,7 @@ def test_registry_rows_are_unique_and_blocking_as_in_the_prd():
     assert ids == [
         "line_intelligibility",
         "line_duration",
+        "mix_intelligibility",
         "loudness",
         "variant_match",
         "true_peak",
@@ -48,8 +49,10 @@ def test_registry_rows_are_unique_and_blocking_as_in_the_prd():
         "left_right",
         "silence_gaps",
         "loop_seam",
+        "speaker_consistency",
     ]
-    assert [spec.id for spec in AUDIO_EVALS if not spec.blocking] == ["silence_gaps", "loop_seam"]
+    warnings = [spec.id for spec in AUDIO_EVALS if not spec.blocking]
+    assert warnings == ["silence_gaps", "loop_seam", "speaker_consistency"]
 
 
 def test_everything_in_range_passes():
@@ -168,3 +171,28 @@ def test_reports_are_written(tmp_path):
     assert "Result: **fail**" in markdown and "- `a.m4a`: -0.50 dBTP" in markdown
     assert "—" not in markdown, "no em dash in public text"
     assert any(line.startswith("eval: True peak: fail (blocking)") for line in report.lines())
+
+
+def test_a_blocking_row_with_an_item_not_measured_is_not_a_pass():
+    """PRD 6: blocking evals pass 100% on published renders. A clip that could not be measured is not a pass,
+    even when the other clips of the row pass."""
+    files = [
+        encoded("a.m4a", "clip", "t", "plain", "t:reply:a", lufs=-20.0),
+        encoded("b.m4a", "clip", "t", "plain", "t:reply:b", lufs=-20.0),
+    ]
+    spec = next(item for item in AUDIO_EVALS if item.id == "talk_clip_loudness")
+    report = run_audio_evals(context(files, {("plain", "t:reply:a"): -20.0}), [spec])
+    clips = row(report, "talk_clip_loudness")
+    assert clips.status == "skipped" and clips.not_measured
+    assert (
+        clips.summary.startswith("1 measured, worst ") and "1 not measured: no target or silent clip" in clips.summary
+    )
+    assert not report.passed and [item.id for item in report.blocking_skipped] == ["talk_clip_loudness"]
+    assert report.verdict() == "SKIPPED (talk_clip_loudness)"
+    assert report.to_dict()["passed"] is False
+
+    def half_measured(ctx):
+        return [EvalItem("a", 0.1, True), EvalItem("b", None, None, "no engine")]
+
+    warning = AudioEval("half", "Half", False, "-", "s", half_measured)
+    assert run_audio_evals(context([]), [warning]).passed, "a warning row never blocks"

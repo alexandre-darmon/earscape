@@ -16,7 +16,9 @@ Stages, each timed in `render-report.json`:
 4. mix: segments, rich loops and talk clips (`immerscore.mix`).
 5. encode: AAC segments and clips, FLAC loops, content-hashed names (`export/encode.py`); the takes
    and casting candidates of the review page under `review/`.
-6. eval: the audio evals of `evals/report.py`, written to eval-report.json and eval-report.md.
+6. eval: the audio evals of `evals/report.py`, written to eval-report.json and eval-report.md. Whole
+   segments are transcribed for mix intelligibility (`evals/transcripts.py`, cached by audio content),
+   and the talk clip targets are kept in the cache for `immerscore eval --audio` (`evals/last_render.py`).
 7. export: manifest.json (validated by the schema before it is written), review.html, then
    render-report.json. Encoded files of the story that the new manifest no longer uses are removed.
 
@@ -253,27 +255,39 @@ def render_story(folder: Path, options: RenderOptions, say: Say = print) -> Rend
     )
 
     with meter.stage("eval"):
+        from .evals.last_render import render_inputs, save_clip_targets
         from .evals.report import EvalContext, run_audio_evals
+        from .evals.transcripts import SegmentTranscriber
 
+        clip_targets = {key: clip.target_lufs for key, clip in mixed.clips.items()}
+        transcriber = SegmentTranscriber(registry, root, work_plan.lang)
         context = EvalContext(
             story=story,
             plan=work_plan,
             lock=lock,
             cache=cache,
             files=encoded,
-            clip_targets={key: clip.target_lufs for key, clip in mixed.clips.items()},
+            clip_targets=clip_targets,
             mix=mixed,
             mixer=mixed.mixer,
+            folder=out,
+            transcriber=transcriber,
+            engines=registry,
         )
-        evals = run_audio_evals(
-            context,
-            story_id=story.front.id,
-            version=story.front.version,
-            title=story.front.title,
-            rendered_at=rendered_at,
-            variants=list(work_plan.variants),
-            only=options.only,
-        )
+        try:
+            evals = run_audio_evals(
+                context,
+                story_id=story.front.id,
+                version=story.front.version,
+                title=story.front.title,
+                rendered_at=rendered_at,
+                variants=list(work_plan.variants),
+                only=options.only,
+            )
+        finally:
+            transcriber.close()  # the transcription model, if one was loaded, leaves memory before export
+        inputs = render_inputs(root, folder, lock.path)  # what these files are mixed from (`eval --audio`)
+        save_clip_targets(root, story.front.id, out, encoded, clip_targets, inputs)  # read by `eval --audio`
         written = evals.write(out)
     for line in evals.lines():
         say(line)
@@ -327,15 +341,14 @@ def render_story(folder: Path, options: RenderOptions, say: Say = print) -> Rend
         say(f"wrote {display_path(path)}")
     if removed:
         say(f"render: removed {len(removed)} files of earlier renders from {display_path(out)}")
-    verdict = "pass" if evals.passed else "FAIL (" + ", ".join(row.id for row in evals.blocking_failures) + ")"
     published = report["sizes"]["published_mb"]
     say(
-        f"render: done in {report['total_seconds']:.1f} s; blocking evals: {verdict}; "
+        f"render: done in {report['total_seconds']:.1f} s; blocking evals: {evals.verdict()}; "
         f"{published:.1f} MB to publish; review: {display_path(review_path)}"
     )
     exit_code = 1 if options.strict and not evals.passed else 0
     if exit_code:
-        say("render: --strict: a blocking eval failed")
+        say(f"render: --strict: {evals.strict_reason()}")
     return RenderResult(out, manifest_path, review_path, evals, report, exit_code, written)
 
 

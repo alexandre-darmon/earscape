@@ -1,14 +1,14 @@
 """Mix of both variants (PRD 13.5, 13.6): buses, narrator, plain, ducking, loops, talk clips, loudness.
 
-Small partitions are generated with the fake engine (see mix_helpers.py). The last test mixes every
-scene, loop and clip of the reference story and measures how long it takes.
+Small partitions are generated with the fake engine (see mix_helpers.py). The reference story tests read
+the mix of the shared session render (conftest.py `reference_render`): every scene, loop and clip, and
+how long mixing took.
 """
 
 from __future__ import annotations
 
 import json
 import math
-import time
 
 import numpy as np
 import pytest
@@ -17,19 +17,17 @@ import soundfile
 from immerscore.audio import loops, master
 from immerscore.audio.io import SR
 from immerscore.audio.timeline import BUSES
-from immerscore.generate import generate_assets
 from immerscore.lock import pick_take
 from immerscore.mix import (
     MixError,
     clip_refs,
     followed_by_input,
-    mix_story,
     nodes_to_mix,
     preceding_scene,
 )
 from immerscore.score.model import Scene
 
-from .generation_helpers import copy_reference, fake_plan
+from .generation_helpers import fake_plan
 from .mix_helpers import energy, render
 
 ALL_STEMS = {"keep_stems": BUSES}
@@ -254,20 +252,10 @@ def test_story_helpers(tmp_path):
 
 
 @pytest.fixture(scope="module")
-def reference_mix(tmp_path_factory):
-    """The reference story generated with the fake engine (2 takes per line) and fully mixed."""
-    root = tmp_path_factory.mktemp("reference")
-    folder = copy_reference(root)
-    plan, registry, lock = fake_plan(folder)
-    generate_assets(plan, root=root, registry=registry, lock=lock)
-    from immerscore.score.parser import load_story
-
-    story, _ = load_story(folder)
-    messages: list[str] = []
-    started = time.perf_counter()
-    result = mix_story(story, plan, lock, root, progress=messages.append)
-    elapsed = time.perf_counter() - started
-    return story, result, elapsed, messages
+def reference_mix(reference_render):
+    """The mix of the reference story (fake engine, 2 takes per line), as the shared session render made it."""
+    messages = [line for line in reference_render.said if line.startswith("mix: ")]
+    return reference_render.story, reference_render.mix, reference_render.mix_seconds, messages
 
 
 def test_reference_story_mixes_in_seconds(reference_mix):

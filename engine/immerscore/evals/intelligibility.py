@@ -12,6 +12,13 @@
 - `duration_ratio(seconds, text)`: take duration divided by the expected duration, characters / 14.
 
 Thresholds: a take with CER above 8% or a duration ratio outside 0.6 to 1.7 is rejected.
+
+Mix intelligibility (`mix_intelligibility`, a row of `evals/report.py`): the whole mastered segment of
+each scene is transcribed in both variants (`evals/transcripts.py`, with a cache), and its CER is
+measured against what the segment says: its spoken lines in order, as the variant reads them (plain
+character lines start with their plain prefix). The value is the rich CER minus the plain CER, in
+points (0.12 - 0.08 is 4 points); 5 points or less passes. The sound design may cost a little
+intelligibility, not more. Both texts are normalized like the line CER.
 """
 
 from __future__ import annotations
@@ -20,11 +27,16 @@ import re
 import unicodedata
 from collections.abc import Iterable
 from functools import lru_cache
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .report import EvalContext, EvalItem
 
 MAX_CER = 0.08
 MIN_DURATION_RATIO = 0.6
 MAX_DURATION_RATIO = 1.7
 CHARS_PER_SECOND = 14.0
+MAX_MIX_CER_GAP_POINTS = 5.0  # rich segment CER minus plain segment CER, in percentage points
 
 _NUMBER = re.compile(r"(?<!\d)(\d+)(?:[.,](\d+))?(?!\d)")
 _FRENCH_ORDINAL = re.compile(r"(?<!\w)(\d+)(er|re|ère|e|ème|eme)(?!\w)", re.IGNORECASE)
@@ -168,3 +180,56 @@ def _near(word: str, noun: str) -> bool:
     if abs(len(word) - len(noun)) > allowed:
         return False
     return levenshtein(word, noun) <= allowed
+
+
+# Mix intelligibility (PRD 16.1) ---------------------------------------------------------------------------------
+
+
+def segment_script(plan: Any, scene: Any, variant: str) -> str | None:
+    """What a mastered segment says: its spoken lines in order, as `variant` reads them (plain prefixes in
+    plain). None when the plan lacks a line of the scene; an empty text when the scene has no spoken line."""
+    texts = []
+    for line in scene.lines:
+        asset = plan.asset(variant, f"{scene.id}:{line.index}")
+        if asset is None:
+            return None
+        texts.append((asset.text or "").strip())
+    return " ".join(text for text in texts if text)
+
+
+def mix_intelligibility(context: EvalContext) -> list[EvalItem]:
+    """One item per scene mixed in both variants: rich segment CER minus plain segment CER, in points."""
+    from ..score.model import Scene
+    from .report import EvalItem, EvalSkipped
+
+    segments = context.segment_audio()
+    if not segments:
+        return []
+    items = []
+    for scene in context.story.nodes.values():
+        pair = {variant: segments.get((scene.id, variant)) for variant in ("plain", "rich")}
+        if not isinstance(scene, Scene) or pair["plain"] is None or pair["rich"] is None:
+            continue
+        scripts = {variant: segment_script(context.plan, scene, variant) for variant in pair}
+        if not scripts["plain"] or not scripts["rich"]:
+            continue  # no spoken line: nothing to understand
+        if context.transcriber is None:
+            raise EvalSkipped("no transcription engine was given to the evals")
+        rates: dict[str, float] = {}
+        problems = []
+        for variant, segment in pair.items():
+            try:
+                heard = context.transcriber.transcribe(segment, scripts[variant])
+            except EvalSkipped:
+                raise
+            except Exception as exc:  # noqa: BLE001 (a model library can raise anything)
+                problems.append(f"{variant}: transcription failed: {str(exc).strip() or type(exc).__name__}")
+                continue
+            rates[variant] = line_cer(scripts[variant], heard, context.plan.lang, context.plan.proper_nouns)
+        if len(rates) < 2:
+            items.append(EvalItem(scene.id, None, None, "; ".join(problems)))
+            continue
+        gap = (rates["rich"] - rates["plain"]) * 100.0
+        detail = f"plain CER {rates['plain']:.1%}, rich CER {rates['rich']:.1%}"
+        items.append(EvalItem(scene.id, gap, gap <= MAX_MIX_CER_GAP_POINTS, detail))
+    return items

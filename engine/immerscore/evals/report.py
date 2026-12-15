@@ -1,22 +1,35 @@
-"""Audio evals run by `immerscore render` (PRD 13.1 step 6 and 16.1), and their reports.
+"""Audio evals of PRD 16.1, run by `immerscore render` and `immerscore eval --audio`, and their reports.
 
 Usage (the render command):
 
     from immerscore.evals.report import EvalContext, run_audio_evals
     report = run_audio_evals(EvalContext(story, plan, lock, cache, files, clip_targets=...))
-    report.passed                      # False when a blocking eval failed (`--strict` exits 1)
+    report.passed                      # False when a blocking eval failed or was skipped (`--strict` exits 1)
+    report.verdict()                   # "pass", "FAIL (true_peak)", "SKIPPED (mix_intelligibility)", ...
     report.write(dist_folder)          # eval-report.json and eval-report.md
 
 Every eval is one row of `AUDIO_EVALS`: an id, a name, blocking or warning, the threshold as text,
 the unit, and a function that takes the `EvalContext` and returns one `EvalItem` per thing it
-measured (a line, a file, a scene). To add a row (mix intelligibility, speaker consistency), write
-that function in the module of its family
+measured (a line, a file, a scene). To add a row, write that function in the module of its family
 (`evals/spatial.py`, `evals/timing.py`, `evals/artifacts.py`, ...) and append one `AudioEval` to the
 list. Nothing else changes: the reports, the render summary and `--strict` read the list.
 
-Status of a row: `fail` when an item fails, `pass` when every measured item passes, `skipped` when
-nothing could be measured (for example CER without a transcription engine), `error` when the eval
-itself crashed. A blocking row in `fail` or `error` makes the render fail its evals.
+Status of a row:
+
+- `pass`: every item was measured and passes;
+- `fail`: an item fails;
+- `error`: the eval itself crashed (the summary says where);
+- `skipped`: not everything was measured. Either there was nothing to measure in this render (no
+  positioned cue, a single variant: the row blocks nothing), or the eval could not measure what was
+  there: it raised `EvalSkipped` with the reason (no transcription engine, no speaker-embedding
+  engine), or one of its items or more could not be measured (the summary counts them).
+
+A blocking row in `fail` or `error`, or skipped although there was something to measure, makes the
+evals not pass: `--strict` then exits 1, and the reports and the command line say which rows and why.
+A warning row never does.
+
+The context holds the audio from the mix (render) or decoded from `dist/` (`eval --audio`); rows read
+it through `EvalContext.segment_audio()` and `EvalContext.loop_seams()`, so they work in both.
 
 This module also holds the two rows that read the generation scores (line CER and duration ratio of
 the chosen take, PRD 16.1): the scores are computed by `generate.py` with `evals/intelligibility.py`.
@@ -32,13 +45,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import artifacts, loudness, spatial, timing
-from .intelligibility import MAX_CER, MAX_DURATION_RATIO, MIN_DURATION_RATIO
+from . import artifacts, intelligibility, loudness, spatial, speaker, timing
+from .intelligibility import MAX_CER, MAX_DURATION_RATIO, MAX_MIX_CER_GAP_POINTS, MIN_DURATION_RATIO
 
 REPORT_SCHEMA = "earscape.eval-report/1"
 JSON_FILE = "eval-report.json"
 MARKDOWN_FILE = "eval-report.md"
 MAX_LISTED = 30  # failing items listed per row in the Markdown report
+NOTHING_TO_MEASURE = "nothing to measure"
+
+
+class EvalSkipped(Exception):
+    """Raised by an eval that cannot measure what is there (no engine, for example). The message says why."""
 
 
 @dataclass
@@ -63,8 +81,19 @@ class EvalItem:
 
 
 @dataclass
+class SegmentAudio:
+    """A mastered segment as the evals read it: its audio, its timeline and its encoded file."""
+
+    node: str
+    variant: str
+    audio: Any  # float32, (frames, 2), 48 kHz: the mix (render) or the decoded file (eval --audio)
+    timeline: Any  # audio.timeline.Timeline: where the lines, cues and pauses are
+    path: Path | None = None  # the file in dist/; its bytes key the transcript cache (evals/transcripts.py)
+
+
+@dataclass
 class EvalContext:
-    """What the evals can read. Built by the render command after the encode stage."""
+    """What the evals can read. Built by the render command after the encode stage, or by `eval --audio`."""
 
     story: Any  # score.model.Story
     plan: Any  # plan.Plan of what this render produced
@@ -72,11 +101,36 @@ class EvalContext:
     cache: Any  # cache.AssetCache
     files: list[Any] = field(default_factory=list)  # export.encode.EncodedFile: segments, loops, clips
     clip_targets: dict[tuple[str, str], float] = field(default_factory=dict)  # (variant, ref) -> target LUFS
-    mix: Any = None  # mix.StoryMix, for rows that need the mixed audio (timelines, loops, stems)
+    mix: Any = None  # mix.StoryMix of the render: mastered segments, timelines and loops
     mixer: Any = None  # mix.Mixer, for rows that render one source alone (left and right)
+    folder: Path | None = None  # dist/<story id>/, where the encoded files are
+    decoded_segments: dict[tuple[str, str], SegmentAudio] = field(default_factory=dict)  # eval --audio, no mix
+    decoded_loops: dict[str, Any] = field(default_factory=dict)  # eval --audio: scene id -> decoded rich loop
+    transcriber: Any = None  # evals.transcripts.SegmentTranscriber (mix intelligibility)
+    engines: Any = None  # engines.base.EngineRegistry: engines.yaml (speaker consistency looks for its engine)
 
     def files_of(self, kind: str) -> list[Any]:
         return [item for item in self.files if item.kind == kind]
+
+    def segment_audio(self) -> dict[tuple[str, str], SegmentAudio]:
+        """(scene id, variant) -> mastered segment: from the mix when there is one, else the decoded files."""
+        if self.mix is None:
+            return self.decoded_segments
+        names = {(item.node, item.variant): item.name for item in self.files_of("segment")}
+        found = {}
+        for (node, variant), scene in self.mix.scenes.items():
+            name = names.get((node, variant))
+            path = self.folder / name if self.folder is not None and name else None
+            found[(node, variant)] = SegmentAudio(node, variant, scene.audio, scene.timeline, path)
+        return found
+
+    def loop_seams(self) -> dict[str, float]:
+        """Scene id -> loop seam score in dB (audio/loops.loop_seam_score) of every rich loop."""
+        if self.mix is not None:
+            return {node: loop.seam_db for node, loop in self.mix.loops.items()}
+        from ..audio.loops import loop_seam_score
+
+        return {node: loop_seam_score(audio) for node, audio in self.decoded_loops.items()}
 
 
 @dataclass(frozen=True)
@@ -105,6 +159,7 @@ class EvalResult:
     worst: float | None
     items: list[EvalItem] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    nothing_to_measure: bool = False  # skipped because this render has nothing this row measures
 
     @property
     def failed_items(self) -> list[EvalItem]:
@@ -114,6 +169,11 @@ class EvalResult:
     def failed(self) -> bool:
         return self.status in ("fail", "error")
 
+    @property
+    def not_measured(self) -> bool:
+        """Skipped although there was something to measure: not a pass (blocking rows stop `--strict`)."""
+        return self.status == "skipped" and not self.nothing_to_measure
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "id": self.id,
@@ -122,6 +182,7 @@ class EvalResult:
             "threshold": self.threshold,
             "unit": self.unit,
             "status": self.status,
+            "not_measured": self.not_measured,
             "summary": self.summary,
             "worst": round(self.worst, 4) if self.worst is not None else None,
             "measured": sum(1 for item in self.items if item.passed is not None),
@@ -162,6 +223,8 @@ def line_intelligibility(context: EvalContext) -> list[EvalItem]:
         value = scores.get("cer")
         passed = None if value is None else value <= MAX_CER
         detail = "flagged: every take fails" if meta.get("flagged") else ""
+        if value is None:
+            detail = "no transcript: no transcription engine at the last generation"
         items.append(EvalItem(_line_label(asset, take), value, passed, detail))
     return items
 
@@ -207,6 +270,14 @@ AUDIO_EVALS: list[AudioEval] = [
         "ratio",
         line_duration,
         worst="abs1",
+    ),
+    AudioEval(
+        "mix_intelligibility",
+        "Mix intelligibility",
+        True,
+        f"CER of the rich segment minus CER of the plain one <= {MAX_MIX_CER_GAP_POINTS:g} points per scene",
+        "points",
+        intelligibility.mix_intelligibility,
     ),
     AudioEval(
         "loudness",
@@ -275,6 +346,15 @@ AUDIO_EVALS: list[AudioEval] = [
         "dB",
         artifacts.loop_seam,
     ),
+    AudioEval(
+        "speaker_consistency",
+        "Speaker consistency",
+        False,
+        f"speaker-embedding similarity >= {speaker.MIN_SIMILARITY:g} between takes of the same voice",
+        "similarity",
+        speaker.speaker_consistency,
+        worst="min",
+    ),
 ]
 
 
@@ -302,34 +382,48 @@ def _format_value(value: float | None, unit: str) -> str:
         return f"{value:.2f}"
     if unit == "CER":
         return f"{value:.1%}"
+    if unit == "similarity":
+        return f"{value:.2f}"
     return f"{value:.2f} {unit}"
+
+
+def _first_line(exc: BaseException) -> str:
+    text = str(exc).strip()
+    return text.splitlines()[0] if text else type(exc).__name__
 
 
 def evaluate(spec: AudioEval, context: EvalContext) -> EvalResult:
     """Run one row. An eval that crashes gives status `error` with the reason, instead of stopping the render."""
+    head = (spec.id, spec.name, spec.blocking, spec.threshold, spec.unit)
     try:
         items = spec.run(context)
         notes = spec.notes(context) if spec.notes else []
+    except EvalSkipped as exc:
+        return EvalResult(*head, "skipped", f"not measured: {_first_line(exc)}", None)
     except Exception as exc:  # noqa: BLE001 (an eval bug must not lose the render)
-        reason = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
         where = traceback.extract_tb(exc.__traceback__)[-1]
-        summary = f"the eval crashed: {reason} ({Path(where.filename).name}:{where.lineno})"
-        return EvalResult(spec.id, spec.name, spec.blocking, spec.threshold, spec.unit, "error", summary, None)
+        summary = f"the eval crashed: {_first_line(exc)} ({Path(where.filename).name}:{where.lineno})"
+        return EvalResult(*head, "error", summary, None)
     measured = [item for item in items if item.passed is not None]
     failed = [item for item in items if item.passed is False]
+    unmeasured = [item for item in items if item.passed is None]
     worst = _worst(items, spec.worst)
     if failed:
         status = "fail"
         summary = f"{len(failed)} of {len(measured)} fail, worst {_format_value(worst, spec.unit)}"
     elif measured:
-        status = "pass"
+        # Every item must be measured to pass: an item that could not be measured is not a pass (PRD 6, "100%
+        # pass"), so a row with one is `skipped` and, when blocking, keeps the evals from passing.
+        status = "skipped" if unmeasured else "pass"
         summary = f"{len(measured)} measured, worst {_format_value(worst, spec.unit)}"
     else:
         status = "skipped"
-        summary = "nothing measured" if not items else f"not measured ({len(items)} items)"
-    return EvalResult(
-        spec.id, spec.name, spec.blocking, spec.threshold, spec.unit, status, summary, worst, items, notes
-    )
+        summary = NOTHING_TO_MEASURE
+    if unmeasured:
+        reason = next((item.detail for item in unmeasured if item.detail), "")
+        missing = f"{len(unmeasured)} not measured" + (f": {reason}" if reason else "")
+        summary = f"{summary}; {missing}" if measured else missing
+    return EvalResult(*head, status, summary, worst, items, notes, nothing_to_measure=status == "skipped" and not items)
 
 
 @dataclass
@@ -341,10 +435,18 @@ class EvalReport:
     rendered_at: str = ""
     variants: list[str] = field(default_factory=list)
     only: str | None = None
+    source: str = "render"  # the command that ran the evals: "render" or "eval --audio"
+    evaluated_at: str = ""  # set by eval --audio: when the files of the render were evaluated again
+    transcription: dict[str, Any] | None = None  # segment transcripts of mix intelligibility: engine, counts
 
     @property
     def blocking_failures(self) -> list[EvalResult]:
         return [row for row in self.rows if row.blocking and row.failed]
+
+    @property
+    def blocking_skipped(self) -> list[EvalResult]:
+        """Blocking rows that could not measure what the render holds: they are not a pass."""
+        return [row for row in self.rows if row.blocking and row.not_measured]
 
     @property
     def warnings(self) -> list[EvalResult]:
@@ -352,7 +454,25 @@ class EvalReport:
 
     @property
     def passed(self) -> bool:
-        return not self.blocking_failures
+        """Every blocking eval was measured and passes."""
+        return not self.blocking_failures and not self.blocking_skipped
+
+    def verdict(self) -> str:
+        """`pass`, `FAIL (ids)`, `SKIPPED (ids)` or both, for the last line of render and eval."""
+        parts = []
+        if self.blocking_failures:
+            parts.append("FAIL (" + ", ".join(row.id for row in self.blocking_failures) + ")")
+        if self.blocking_skipped:
+            parts.append("SKIPPED (" + ", ".join(row.id for row in self.blocking_skipped) + ")")
+        return "; ".join(parts) or "pass"
+
+    def strict_reason(self) -> str:
+        """Why `--strict` exits 1, or an empty string when it does not."""
+        if self.blocking_failures:
+            return "a blocking eval failed"
+        if self.blocking_skipped:
+            return "a blocking eval was skipped: it was not measured, so it does not pass"
+        return ""
 
     def summary(self) -> dict[str, Any]:
         """The short form kept in render-report.json and shown on the review page."""
@@ -362,6 +482,7 @@ class EvalReport:
             "blocking": len(blocking),
             "blocking_passed": sum(1 for row in blocking if row.status == "pass"),
             "blocking_failures": [row.id for row in self.blocking_failures],
+            "blocking_skipped": [row.id for row in self.blocking_skipped],
             "warnings": [row.id for row in self.warnings],
             "skipped": [row.id for row in self.rows if row.status == "skipped"],
             "rows": {row.id: row.status for row in self.rows},
@@ -372,16 +493,21 @@ class EvalReport:
             "schema": REPORT_SCHEMA,
             "story": {"id": self.story_id, "title": self.title, "version": self.version},
             "rendered_at": self.rendered_at,
+            "source": self.source,
+            "evaluated_at": self.evaluated_at or None,
             "scope": {"variants": self.variants, "only": self.only},
             **self.summary(),
+            "transcription": self.transcription,
             "rows": [row.to_dict() for row in self.rows],
         }
 
     def lines(self) -> list[str]:
-        """One line per row for the terminal."""
+        """One line per row for the terminal. A skipped blocking row says that it is not a pass."""
         lines = []
         for row in self.rows:
             kind = "blocking" if row.blocking else "warning"
+            if row.blocking and row.not_measured:
+                kind = "blocking, not a pass"
             lines.append(f"eval: {row.name}: {row.status} ({kind}): {row.summary}")
             if row.failed:
                 for item in row.failed_items[:5]:
@@ -390,19 +516,34 @@ class EvalReport:
                     lines.append(f"eval:   and {len(row.failed_items) - 5} more in eval-report.md")
         return lines
 
-    def to_markdown(self) -> str:
-        verdict = "pass" if self.passed else "fail"
-        blocking = [row for row in self.rows if row.blocking]
+    def _header(self) -> list[str]:
         scope = " and ".join(self.variants) or "none"
         if self.only:
             scope += f", only node `{self.only}` and the nodes it needs"
+        line = f"Rendered {self.rendered_at}. Variants: {scope}."
+        if self.evaluated_at:
+            line += f" Evaluated again {self.evaluated_at} with `immerscore {self.source}`, from the files in dist/."
+        out = [line]
+        if self.transcription and self.transcription.get("engine"):
+            stt = self.transcription
+            out += [
+                "",
+                f"Segment transcripts: {stt['engine']} ({stt.get('model')}), {stt.get('transcribed', 0)} transcribed, "
+                f"{stt.get('cached', 0)} from the cache.",
+            ]
+        return out
+
+    def to_markdown(self) -> str:
+        verdict = "pass" if self.passed else ("fail" if self.blocking_failures else "incomplete")
+        blocking = [row for row in self.rows if row.blocking]
         out = [
             f"# Eval report: {self.title or self.story_id} {self.version}".rstrip(),
             "",
-            f"Rendered {self.rendered_at}. Variants: {scope}.",
+            *self._header(),
             "",
             f"Result: **{verdict}**. {sum(1 for row in blocking if row.status == 'pass')} of {len(blocking)} "
-            f"blocking evals pass, {len(self.blocking_failures)} fail, {len(self.warnings)} warnings.",
+            f"blocking evals pass, {len(self.blocking_failures)} fail, {len(self.blocking_skipped)} skipped, "
+            f"{len(self.warnings)} warnings.",
             "",
             "| Eval | Blocking | Threshold | Result | Worst | Measured |",
             "| --- | --- | --- | --- | --- | --- |",
@@ -429,8 +570,15 @@ class EvalReport:
             out += [f"- {note}" for note in notes]
         skipped = [row for row in self.rows if row.status == "skipped"]
         if skipped:
-            out += ["", "## Not measured", ""]
-            out += [f"- {row.name}: {row.summary}" for row in skipped]
+            out += ["", "## Skipped", ""]
+            if self.blocking_skipped:
+                out += [
+                    "A skipped blocking eval is not a pass: the result stays incomplete until it is measured.",
+                    "",
+                ]
+            for row in skipped:
+                kind = "blocking" if row.blocking else "warning"
+                out.append(f"- {row.name} ({kind}): {row.summary}")
         return "\n".join(out) + "\n"
 
     def write(self, folder: Path) -> list[Path]:
@@ -445,6 +593,12 @@ class EvalReport:
 
 
 def run_audio_evals(context: EvalContext, evals: list[AudioEval] | None = None, **details: Any) -> EvalReport:
-    """Run every row of `evals` (default AUDIO_EVALS). `details` fill the report header (story_id, ...)."""
+    """Run every row of `evals` (default AUDIO_EVALS). `details` fill the report header (story_id, ...).
+
+    The segment transcriber of the context (if any) is not closed here: the caller owns it.
+    """
     rows = [evaluate(spec, context) for spec in (AUDIO_EVALS if evals is None else evals)]
-    return EvalReport(rows=rows, **details)
+    report = EvalReport(rows=rows, **details)
+    if context.transcriber is not None and report.transcription is None:
+        report.transcription = dict(context.transcriber.stats)
+    return report
