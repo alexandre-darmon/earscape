@@ -13,10 +13,11 @@ How it works:
 1. For each planned asset, the takes to have are 1..N (N = `takes` for spoken lines, `cue_takes`
    for cues), plus the take the owner pinned in the lock. Takes already in the cache are kept.
    With `no_generate=True`, a missing take raises MissingAssetsError.
-2. Missing takes are grouped by engine. Per engine: RAM guard (free RAM under 20% of the total before
-   or after `load()`: unload and stop with RamGuardError naming the engine), load, generate every
-   missing take, unload. Only one model is in memory at a time. A planned engine that is not
-   available stops the run with a message (install it, or use `--engine fake`).
+2. Missing takes are grouped by engine and kind (an engine may load one model per kind). Per group:
+   RAM guard (free RAM under 20% of the total before or after `load()`: unload and stop with
+   RamGuardError naming the engine), load, generate every missing take, unload. Only one model is in
+   memory at a time. A planned engine that is not available stops the run with a message (install it,
+   or use `--engine fake`).
 3. Seeds: derived from the asset key and the take number, so a take is reproducible. A cue's `seed=`
    is used for take 1, and take n uses seed + n - 1.
 4. A failed generation (exception, empty or invalid audio, or a missing English prompt for a real
@@ -332,11 +333,13 @@ class _Run:
     def generate(self, jobs: dict[str, list[int]]) -> None:
         pending = {key: (self.plan.assets[key].engine, missing) for key, missing in jobs.items()}
         while pending:
-            groups: dict[str, list[str]] = {}
+            # One group per engine and kind: an engine that serves two kinds (stableaudio3: sfx and music)
+            # loads a different model for each, so each kind gets its own load, generate, unload.
+            groups: dict[tuple[str, str], list[str]] = {}
             for key, (engine_id, _) in pending.items():
-                groups.setdefault(engine_id, []).append(key)
+                groups.setdefault((engine_id, self.plan.assets[key].engine_kind), []).append(key)
             following: dict[str, tuple[str, list[int]]] = {}
-            for engine_id, keys in groups.items():
+            for (engine_id, _kind), keys in groups.items():
                 failures = self.run_engine(engine_id, keys, {key: pending[key][1] for key in keys})
                 for key, (reason, remaining) in failures.items():
                     asset = self.plan.assets[key]
@@ -795,6 +798,7 @@ def cast_voices(
             voice=request.voice,
             reference=file_hash(Path(reference)) if reference else None,
             style=member.style,
+            lang=lang,
         )
         key = asset_key(fields)
         planned.append((voice, request, key, derive_seed(key, 1)))

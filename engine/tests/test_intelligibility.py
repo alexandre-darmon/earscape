@@ -104,3 +104,25 @@ def test_take_problems_thresholds():
     assert take_problems(0.0, 0.59) == ["duration ratio 0.59 outside 0.6..1.7"]
     assert len(take_problems(0.5, 2.0)) == 2
     assert take_problems(None, None) == []
+
+
+@pytest.mark.parametrize("space", [" ", " ", " "])
+def test_french_thousands_groups_are_one_number(space):
+    """French writes 1 000 with a space, a no-break space or a narrow no-break space."""
+    assert normalize_text(f"Il y a 1{space}000 personnes.", "fr") == "il y a mille personnes"
+    assert normalize_text(f"10{space}000 pas", "fr") == "dix mille pas"
+    assert normalize_text(f"1{space}000{space}000 de gouttes", "fr") == "un million de gouttes"
+    assert line_cer(f"Il y a 1{space}000 personnes.", "Il y a mille personnes.", "fr") == 0.0
+    assert line_cer(f"Il y a 1{space}000 personnes.", "Il y a 1000 personnes.", "fr") == 0.0
+
+
+def test_numbers_that_are_not_thousands_groups_stay_apart():
+    assert normalize_text("entre 3 et 4", "fr") == "entre trois et quatre"
+    assert normalize_text("06 12 34", "fr") == "six douze trente quatre"
+    assert normalize_text("1 00", "fr") == "un zéro"
+
+
+def test_french_decimals_keep_their_trailing_zero():
+    assert normalize_text("2,50 euros", "fr") == "deux virgule cinquante euros"
+    assert normalize_text("3,5 km", "fr") == "trois virgule cinq km"
+    assert line_cer("Ça coûte 2,50 euros.", "Ça coûte deux virgule cinquante euros.", "fr") == 0.0

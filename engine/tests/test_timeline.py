@@ -362,3 +362,33 @@ def test_shift_keeps_moves_in_progress_and_simplifies_finished_ones():
     during = shift(path, 3.0)
     assert during.position_at(0.0).az == pytest.approx(path.position_at(3.0).az)
     assert during.position_at(1.0).az == -90.0
+
+
+def test_a_stop_timed_after_the_scene_end_does_not_happen_in_the_scene(tmp_path):
+    """The bed plays to the end of the segment, so it is in the loop (PRD 13.5.5, D9)."""
+    body = "[AMBIENCE pluie | id=rain]\n\nIl pleut.\n\n[STOP rain | at=+5s]"
+    timeline = render(tmp_path, body, after="choice").mixer.timeline("s", "rich")
+    rain = timeline.cues()[0]
+    assert rain.fade_out_at is None and not rain.stopped
+    assert rain.end == approx(timeline.end)
+    assert timeline.continuous_at_end() == [rain]
+
+
+def test_a_bed_that_starts_after_the_scene_end_is_not_in_the_loop(tmp_path):
+    body = "[AMBIENCE pluie | id=rain]\n\nIl pleut.\n\n[AMBIENCE vent | id=wind, at=+5s]"
+    timeline = render(tmp_path, body, after="choice").mixer.timeline("s", "rich")
+    rain, wind = timeline.cues()
+    assert wind.length == 0.0
+    assert not rain.stopped and rain.end == approx(timeline.end)
+    assert timeline.continuous_at_end() == [rain]
+
+
+def test_the_end_fade_applies_when_a_stop_comes_after_the_scene_end(tmp_path):
+    body = "[AMBIENCE pluie | id=rain]\n\nIl pleut.\n\n[STOP rain | at=+4s]"
+    rendered = render(tmp_path, body)
+    timeline = rendered.mixer.timeline("s", "rich")
+    rain = timeline.cues()[0]
+    assert timeline.end_fade
+    assert rain.fade_out_at == approx(timeline.content_end) and rain.fade_out == TAIL_S
+    audio = rendered.mixer.render_source(rain)
+    assert abs(audio[-10:]).max() < 1e-3

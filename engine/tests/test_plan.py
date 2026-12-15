@@ -307,3 +307,23 @@ def test_the_file_engine_is_never_chosen_for_a_cue_without_file(tmp_path):
     assert (hum.engine, hum.fallbacks) == ("singer", ["fake"])
     with pytest.raises(PlanError, match="no available engine for sing"):
         plan_story(story, tmp_path, TestRegistry({"sing": ["file"]}, {}))
+
+
+def test_the_story_language_is_in_the_key_of_engines_that_read_it(tmp_path):
+    """Chatterbox sends the story language to the model; Voxtral's voice already sets it (keys unchanged)."""
+    clone = MINI_CAST.replace("engine: dummy", "engine: chatterbox").replace("  voice: v2\n", "  reference: b.wav\n")
+    keys = {}
+    for lang in ("fr", "en"):
+        score = MINI_SCORE.replace("lang: fr", f"lang: {lang}")
+        for name, cast in (("clone", clone), ("preset", REAL_CAST)):
+            root = tmp_path / f"{name}-{lang}"
+            folder = write_story(root, score, cast)
+            (folder / "assets" / "b.wav").write_bytes(b"RIFF")
+            story, _ = load_story(folder)
+            asset = plan_story(story, root, EngineRegistry.from_root(root)).asset("rich", "intro:2")
+            keys[(name, lang)] = asset
+    assert keys[("clone", "fr")].engine == "chatterbox"
+    assert keys[("clone", "fr")].key_fields["lang"] == "fr"
+    assert keys[("clone", "fr")].key != keys[("clone", "en")].key
+    assert "lang" not in keys[("preset", "fr")].key_fields
+    assert keys[("preset", "fr")].key == keys[("preset", "en")].key

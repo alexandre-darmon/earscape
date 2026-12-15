@@ -284,3 +284,14 @@ def test_licenses_come_from_the_lock(tmp_path):
     found = licenses_from_lock(fake_plan_ns, fake_lock, folder, cache)
     assert found[0]["source"] == "file:assets/rain.wav" and found[0]["license"] == "CC-BY-4.0"
     assert found[1]["source"] == "library:rain/heavy.wav"
+
+
+def test_scene_changes_are_exported_as_their_net_effect(tmp_path):
+    """The player applies `set` then `unset`; check applies the lines in file order. The last line wins."""
+    score = SCORE.replace("@set seen\n@unset helped\n", "@unset seen\n@set seen\n@set helped\n@unset helped\n")
+    folder = write_story(tmp_path, score, CAST)
+    story, findings = load_story(folder)
+    assert not [item for item in findings if item.level == "error"], findings
+    manifest = build_manifest(story, full_index(story), LICENSES, "2026-12-20T10:00:00Z")
+    validate_manifest(manifest)
+    assert (manifest["nodes"]["s"]["set"], manifest["nodes"]["s"]["unset"]) == (["seen"], ["helped"])

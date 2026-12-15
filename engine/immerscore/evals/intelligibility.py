@@ -1,6 +1,7 @@
 """Line intelligibility and duration sanity (PRD 16.1).
 
-- `normalize_text(text, lang, proper_nouns)`: lowercase, numbers in words (`num2words`), punctuation
+- `normalize_text(text, lang, proper_nouns)`: lowercase, numbers in words (`num2words`; "1 000" with a
+  space, a no-break space or a narrow no-break space between groups of 3 digits is one number), punctuation
   removed, proper nouns removed, whitespace collapsed. French apostrophes (' and the typographic one)
   and ellipses (... and the single character) become spaces like any punctuation, so "l'eau" and
   "l’eau" compare equal. Accents are kept: "pecheur" is not "pêcheur".
@@ -39,6 +40,9 @@ CHARS_PER_SECOND = 14.0
 MAX_MIX_CER_GAP_POINTS = 5.0  # rich segment CER minus plain segment CER, in percentage points
 
 _NUMBER = re.compile(r"(?<!\d)(\d+)(?:[.,](\d+))?(?!\d)")
+# French writes 1 000 and 10 000 with a space, a no-break space or a narrow no-break space between groups.
+_GROUPED = re.compile(r"(?<!\d)\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?!\d)")
+_GROUP_SPACE = re.compile(r"[ \u00a0\u202f]")
 _FRENCH_ORDINAL = re.compile(r"(?<!\w)(\d+)(er|re|ère|e|ème|eme)(?!\w)", re.IGNORECASE)
 _SPACES = re.compile(r"\s+")
 
@@ -46,6 +50,7 @@ _SPACES = re.compile(r"\s+")
 def normalize_text(text: str, lang: str = "fr", proper_nouns: Iterable[str] = ()) -> str:
     """Normalize a script or a transcript before the CER (PRD 16.1)."""
     value = unicodedata.normalize("NFC", text).lower()
+    value = _GROUPED.sub(lambda match: _GROUP_SPACE.sub("", match.group(0)), value)  # "1 000" is one number
     value = value.replace("…", " ").replace("\u00a0", " ").replace("\u202f", " ")
     value = _numbers_to_words(value, lang)
     value = _strip_punctuation(value)
@@ -110,7 +115,8 @@ def _strip_punctuation(text: str) -> str:
 
 
 def _numbers_to_words(text: str, lang: str) -> str:
-    """Digits in words: "3" -> "trois", "3,5" -> "trois virgule cinq", "1er" -> "premier"."""
+    """Digits in words: "3" -> "trois", "3,5" -> "trois virgule cinq", "2,50" -> "deux virgule cinquante",
+    "1er" -> "premier"."""
     from num2words import num2words
 
     code = lang.split("-")[0].lower() or "fr"
@@ -141,6 +147,9 @@ def _numbers_to_words(text: str, lang: str) -> str:
         if decimals and decimals.startswith("0"):  # "3,05": read the decimals digit by digit
             words = [spell(int(whole)), "virgule" if code == "fr" else "point"]
             words += [spell(int(digit)) for digit in decimals]
+            return " " + " ".join(word or "" for word in words) + " "
+        if decimals and code == "fr":  # "2,50" is "deux virgule cinquante": float() would drop the zero
+            words = [spell(int(whole)), "virgule", spell(int(decimals))]
             return " " + " ".join(word or "" for word in words) + " "
         words = spell(value)
         return f" {words} " if words else match.group(0)

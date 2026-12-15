@@ -257,12 +257,14 @@ def test_refuses_the_fake_engine_unless_allowed(tmp_path):
 
 
 def test_upload_command():
+    """Run from web/ with --no, so npx uses web/'s own tsx (package-lock.json) and never downloads one."""
     assert upload_command("ep00-la-crue", "0.1.0", False) == [
         "npx",
+        "--no",
         "tsx",
-        "web/scripts/upload.ts",
+        "scripts/upload.ts",
         "--dir",
-        "dist/ep00-la-crue",
+        "../dist/ep00-la-crue",
         "--id",
         "ep00-la-crue",
         "--version",
@@ -279,7 +281,7 @@ def test_publish_needs_the_blob_token_unless_dry_run(repo, tmp_path):
     said: list[str] = []
     result = publish_story(repo, dry_run=True, runner=runner, environ={}, say=said.append)
     command, cwd, env = runner.calls[0]
-    assert command[-1] == "--dry-run" and cwd == tmp_path and "BLOB_READ_WRITE_TOKEN" not in env
+    assert command[-1] == "--dry-run" and cwd == tmp_path / "web" and "BLOB_READ_WRITE_TOKEN" not in env
     assert result.dry_run and any("TEST_TOKENS is not set" in line for line in said)
 
 
@@ -293,7 +295,7 @@ def test_publish_runs_the_upload_streams_its_output_and_prints_links(repo, tmp_p
     said: list[str] = []
     result = publish_story(repo, runner=runner, environ={"PATH": "/usr/bin"}, say=said.append)
     command, cwd, env = runner.calls[0]
-    assert command == upload_command("mini", "0.1.0", False) and cwd == tmp_path
+    assert command == upload_command("mini", "0.1.0", False) and cwd == tmp_path / "web"
     assert env["BLOB_READ_WRITE_TOKEN"] == TOKEN and env["PATH"] == "/usr/bin"
     text = "\n".join(said)
     assert TOKEN not in text and "debug token=[hidden]" in text and "uploading 3 files" in text
@@ -335,7 +337,7 @@ def test_the_files_of_a_real_fake_render_are_read(mini_copy):
         publish_story(folder, dry_run=True, runner=Runner(), environ={}, say=lambda line: None)
     runner = Runner()
     publish_story(folder, dry_run=True, allow_fake=True, runner=runner, environ={}, say=lambda line: None)
-    assert runner.calls[0][0][:5] == ["npx", "tsx", "web/scripts/upload.ts", "--dir", "dist/mini"]
+    assert runner.calls[0][0][:6] == ["npx", "--no", "tsx", "scripts/upload.ts", "--dir", "../dist/mini"]
 
 
 def test_run_streaming_passes_every_line(tmp_path):
@@ -349,3 +351,22 @@ def test_run_streaming_passes_every_line(tmp_path):
     assert code == 3 and sorted(lines) == ["one", "two"]
     with pytest.raises(PublishError, match="cannot run"):
         run_streaming([str(tmp_path / "no-such-program")], tmp_path, {}, lines.append)
+
+
+def test_run_streaming_gives_the_command_no_terminal_input(tmp_path, monkeypatch):
+    """npx would ask "Ok to proceed?" on a terminal without a newline, and publish would look frozen."""
+    import subprocess
+
+    seen: dict = {}
+    real = subprocess.Popen
+
+    def spy(*args, **kwargs):
+        seen.update(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", spy)
+    lines: list[str] = []
+    command = [sys.executable, "-c", "import sys; print(repr(sys.stdin.read()))"]
+    code = run_streaming(command, tmp_path, {}, lines.append)
+    assert seen.get("stdin") == subprocess.DEVNULL
+    assert code == 0 and lines == ["''"]

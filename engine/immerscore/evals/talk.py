@@ -41,7 +41,9 @@ predicted for off_topic is not. Fallback count; latency p50 and p95 (nearest ran
 `latency_ms.total` and `latency_ms.llm` and of the client round trip; estimated cost per 100 turns
 from the answers' `usage` and the prices given per million tokens (chat model only: a text input uses
 no speech-to-text). Thresholds: accuracy at least 90% for the whole set and for each talk, and 0
-critical errors. The report goes to docs/tests/talk-eval-<YYYY-MM-DD>[-<label>].md.
+critical errors. The report goes to docs/tests/talk-eval-<YYYY-MM-DD>[-<label>].md when the golden file
+is under stories/ (committed), else to .cache/immerscore/talk-eval/ (not committed): it quotes the input
+of every failed case, and real transcripts stay out of git (PRD 21 Q38).
 """
 
 from __future__ import annotations
@@ -831,6 +833,19 @@ class TalkEvalRun:
     exit_code: int = 0
 
 
+def report_folder(root: Path, golden_path: Path) -> Path:
+    """docs/tests/ for a golden set under stories/, which is committed; .cache/immerscore/talk-eval/ otherwise.
+
+    The report quotes the input of every failed case. Real transcripts stay out of git (PRD 21 Q38), so
+    a report made from a golden file kept elsewhere, for example under .cache/, stays out of git too.
+    """
+    try:
+        golden_path.resolve().relative_to((root / "stories").resolve())
+    except ValueError:
+        return root / ".cache" / "immerscore" / "talk-eval"
+    return root / "docs" / "tests"
+
+
 def report_name(day: datetime, label: str | None) -> str:
     """talk-eval-<YYYY-MM-DD>[-<label>].md, the label lowercased with other characters as hyphens."""
     suffix = f"-{clean_label(label)}" if label else ""
@@ -1082,7 +1097,7 @@ def run_talk_eval(
     if root is None:
         raise TalkEvalError(f"engines.yaml not found in {folder} or its parents")
     started = (now or datetime.now()).astimezone()
-    out = root / "docs" / "tests" / report_name(started, options.label)
+    out = report_folder(root, golden_path) / report_name(started, options.label)
     settings = read_settings(root, environ)
     token, tester = choose_token(settings, options.token)
     client = TalkClient(options.endpoint, token, bypass=settings.get(BYPASS_VARIABLE), sleep=sleep, say=say)
@@ -1121,6 +1136,8 @@ def run_talk_eval(
     for line in summary_lines(run.metrics):
         say(line)
     say(f"wrote {_relative(out, Path.cwd())}")
+    if out.parent.name != "tests":
+        say("talk eval: the golden file is not under stories/, so its report is kept out of docs/tests/ (git)")
     say(f"talk eval: {run.metrics.verdict}")
     run.exit_code = 1 if options.strict and not run.metrics.passed else 0
     return run

@@ -16,9 +16,11 @@ Steps, each of which stops the command with a message when it fails:
 5. Settings come from the process environment, then `.env` at the repository root, then
    `web/.env.local` (the same order as web/scripts/upload.ts). `BLOB_READ_WRITE_TOKEN` is needed
    unless `--dry-run`. Its value is never printed: a line of the upload's output that holds it is masked.
-6. `npx tsx web/scripts/upload.ts --dir dist/<id> --id <id> --version <version> [--dry-run]` runs from
-   the repository root, and its output is shown as it comes. The script uploads the manifest and the
-   audio files it names, then `current.json` (docs/decisions.md, "Publish only what the manifest points to").
+6. `npx --no tsx scripts/upload.ts --dir ../dist/<id> --id <id> --version <version> [--dry-run]` runs
+   from web/, so npx uses web/'s own tsx (`npm install` in web/) and never downloads one; it gets no
+   terminal input, so nothing can wait for an answer. Its output is shown as it comes. The script uploads
+   the manifest and the audio files it names, then `current.json` (docs/decisions.md, "Publish only what
+   the manifest points to").
 7. The test links: `PUBLIC_BASE_URL/test/<token>` for each token of `TEST_TOKENS` (JSON map from token
    to tester label), sorted by label. Labels that start with EVAL are the owner's dry runs and are marked.
 """
@@ -40,6 +42,7 @@ from . import paths
 TOKEN_VARIABLE = "BLOB_READ_WRITE_TOKEN"
 ENV_FILES = (".env", "web/.env.local")
 UPLOAD_SCRIPT = "web/scripts/upload.ts"
+WEB_DIR = "web"
 MASK = "[hidden]"
 _LINE = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
 
@@ -235,7 +238,13 @@ def _fake_assets(manifest: dict[str, Any], report: dict[str, Any], evals: dict[s
 
 
 def upload_command(story_id: str, version: str, dry_run: bool) -> list[str]:
-    command = ["npx", "tsx", UPLOAD_SCRIPT, "--dir", f"dist/{story_id}", "--id", story_id, "--version", version]
+    """The upload command, run from web/ (WEB_DIR).
+
+    From web/, npx finds web/'s own tsx, the version of package-lock.json. `--no` makes npx fail instead
+    of downloading a tsx from the registry, which would run with the Blob token in its environment.
+    """
+    script = Path(UPLOAD_SCRIPT).relative_to(WEB_DIR).as_posix()
+    command = ["npx", "--no", "tsx", script, "--dir", f"../dist/{story_id}", "--id", story_id, "--version", version]
     return [*command, "--dry-run"] if dry_run else command
 
 
@@ -246,6 +255,7 @@ def run_streaming(command: list[str], cwd: Path, env: Mapping[str, str], say: Sa
             command,
             cwd=cwd,
             env=dict(env),
+            stdin=subprocess.DEVNULL,  # nothing may wait for an answer on a terminal (npx asks without a newline)
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -302,11 +312,12 @@ def publish_story(
     def show(line: str) -> None:
         say(line.replace(token, MASK) if token else line)
 
-    code = runner(command, root, env, show)
+    code = runner(command, root / WEB_DIR, env, show)
     if code != 0:
         raise PublishError(
-            f"the upload failed (exit code {code}): see the lines above. current.json is written last, so the "
-            "player keeps the version it had unless that last step ran"
+            f"the upload failed (exit code {code}): see the lines above (if npx says tsx is missing, run npm "
+            "install in web/). current.json is written last, so the player keeps the version it had unless "
+            "that last step ran"
         )
     result = PublishResult(story_id, version, dry_run, command)
     links, problems = links_for_testers(settings)

@@ -30,6 +30,7 @@ class ChatterboxEngine:
     loads_model = True
     needs_prompt_en = False
     needs_reference = True
+    uses_lang = True  # the story language is sent to the model, so it is part of the asset key
 
     def __init__(self, kind: str = "tts", options: Mapping[str, Any] | None = None):
         if kind != "tts":

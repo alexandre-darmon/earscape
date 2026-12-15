@@ -258,6 +258,12 @@ class Validator:
             self.score.warning(
                 scene.line, f"scene '{scene.id}' has no AMBIENCE: the rich variant would have a silent bed"
             )
+        if not any(isinstance(item, SpokenLine) for item in scene.items):
+            self.score.warning(
+                scene.line,
+                f"scene '{scene.id}' has no spoken line: its plain segment would be silent, "
+                "and the blocking loudness evals of the render would fail",
+            )
 
     def check_cue(self, cue: Cue, cue_ids: dict[str, Cue], has_ambience: bool, has_music: bool) -> None:
         if cue.type == "SING" and cue.who:
@@ -292,6 +298,14 @@ class Validator:
 
     def check_choice(self, choice: Choice) -> None:
         prefix = f"choice '{choice.id}': "
+        if "options" in choice.field_lines and len(choice.options) < VISIBLE_MIN:
+            # The manifest schema needs 2 options on every choice, reachable or not (render fails at export).
+            self.reported_choice.add(choice.id)
+            self.score.error(
+                choice.line,
+                f"choice '{choice.id}' has {_count(len(choice.options), 'option')}: "
+                f"a choice needs at least {VISIBLE_MIN} options",
+            )
         for option in choice.options:
             self.check_target(option.line, option.to, "option", prefix)
             self.check_flags(option.line, option.set, prefix)
@@ -345,6 +359,14 @@ class Validator:
                 self.score.error(line, f"{prefix}unknown outcome node '{target}' for {outcome}")
             if "debrief" in lines and outcome not in talk.debrief:
                 self.score.error(lines["debrief"], f"{prefix}debrief missing for outcome '{outcome}'")
+        if "tap_options" in lines and len(talk.tap_options) < VISIBLE_MIN:
+            # The manifest schema needs 2 tap options on every talk, reachable or not.
+            self.reported_talk.add(talk.id)
+            self.score.error(
+                lines["tap_options"],
+                f"talk '{talk.id}' has {_count(len(talk.tap_options), 'tap option')}: "
+                f"a talk needs at least {VISIBLE_MIN} tap options",
+            )
         for option in talk.tap_options:
             if option.intent and option.intent not in intent_ids:
                 self.score.error(option.line, f"{prefix}tap option uses unknown intent '{option.intent}'")

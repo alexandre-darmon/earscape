@@ -256,13 +256,8 @@ def test_empty_tap_options_are_reported(tmp_path):
     from immerscore.score.validate import check_files
 
     result = check_files(folder / "story.score.md", SHARED_CAST, "valid")
-    assert lines_and_messages(result.errors) == [
-        (
-            125,
-            "talk 'bastien' has 0 visible tap options when the true flags are {} (none): "
-            "a talk needs 2 or 3 visible tap options",
-        )
-    ]
+    message = "talk 'bastien' has 0 tap options: a talk needs at least 2 tap options"
+    assert lines_and_messages(result.errors) == [(125, message)]
 
 
 def test_tap_options_are_counted_after_each_turn(tmp_path):
@@ -385,3 +380,77 @@ def test_a_broken_yaml_block_gives_one_error_not_a_cascade(tmp_path):
     result = check_story(folder)
     assert [item.message.split(":")[0] for item in result.errors] == ["talk 'bastien'"]
     assert all(item.file == "cast.yaml" for item in result.warnings)
+
+
+# Constraints of spec/manifest.schema.json that check must enforce before a render --------------------------
+
+
+def _valid_copy(tmp_path, *replacements: tuple[str, str], extra: str = ""):
+    text = (SCORES / "valid.score.md").read_text(encoding="utf-8")
+    for old, new in replacements:
+        assert old in text, old
+        text = text.replace(old, new)
+    folder = tmp_path / "valid"
+    folder.mkdir()
+    (folder / "story.score.md").write_text(text + extra, encoding="utf-8")
+    from immerscore.score.validate import check_files
+
+    return check_files(folder / "story.score.md", SHARED_CAST, "valid")
+
+
+@pytest.mark.parametrize("reply_id", ["R-1", "r-order", "r:order", "Order_1"])
+def test_reply_ids_must_be_snake_case(tmp_path, reply_id):
+    """The manifest schema requires snake_case reply ids, as for intent ids."""
+    result = _valid_copy(
+        tmp_path,
+        ("reply: r_order\n", f'reply: "{reply_id}"\n'),
+        ('  r_order: { text: "Non." }\n', f'  "{reply_id}": {{ text: "Non." }}\n'),
+    )
+    assert [item.message for item in result.errors] == [
+        f"talk 'bastien': replies: invalid reply id '{reply_id}' (use snake_case)"
+    ]
+
+
+def test_a_numeric_reply_id_is_reported(tmp_path):
+    result = _valid_copy(tmp_path, ("reply: r_order\n", "reply: 123\n"), ("  r_order:", "  123:"))
+    message = "talk 'bastien': replies: invalid reply id '123' (use snake_case)"
+    assert message in [item.message for item in result.errors]
+
+
+def test_an_unreachable_choice_with_one_option_is_an_error(tmp_path):
+    """The schema needs 2 options on every choice, reachable or not: render would fail at export."""
+    body = scene("intro", "-> END") + scene("b", "-> c") + choice("c", "{ label: a, to: END }")
+    result = check_text(tmp_path, body)
+    assert [item.message for item in result.errors] == ["choice 'c' has 1 option: a choice needs at least 2 options"]
+
+
+def test_an_unreachable_talk_with_one_tap_option_is_an_error(tmp_path):
+    result = _valid_copy(
+        tmp_path,
+        ("-> path\n\n## choice path", "-> path if need_found\n-> END\n\n## choice path"),
+        ('  - { label: "Lui demander ce qui se passe", intent: ask, if: "!need_found" }\n', ""),
+        ('  - { label: "Lui proposer de prévenir sa fille", intent: propose, if: "need_found" }\n', ""),
+    )
+    assert [item.message for item in result.errors] == [
+        "talk 'bastien' has 1 tap option: a talk needs at least 2 tap options"
+    ]
+
+
+def test_a_reachable_choice_with_one_option_gets_one_error(check_fixture):
+    """The static count and the count in reachable states do not report the same node twice."""
+    result = check_fixture("err-choice-too-few-options")
+    assert len(result.errors) == 1
+
+
+def test_a_scene_without_a_spoken_line_is_a_warning(tmp_path):
+    """Its plain segment is silent: the blocking loudness evals of the render cannot pass (PRD 16.1)."""
+    body = scene("intro", "-> b") + "\n## scene b\n\n[AMBIENCE vent]\n[PAUSE 1s]\n\n-> END\n"
+    result = check_text(tmp_path, body)
+    assert result.ok
+    assert lines_and_messages(result.warnings) == [
+        (
+            18,
+            "scene 'b' has no spoken line: its plain segment would be silent, "
+            "and the blocking loudness evals of the render would fail",
+        )
+    ]

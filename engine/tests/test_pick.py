@@ -76,3 +76,15 @@ def test_pick_on_a_key_only_in_the_lock(tmp_path, capsys, monkeypatch):
     lock.save()
     assert main(["pick", str(folder), "0123456789abcdef", "1"]) == 1
     assert "not in the cache: run immerscore render" in capsys.readouterr().err
+
+
+def test_the_review_page_command_runs_through_uv():
+    """After `uv sync --project engine`, immerscore is only reachable through `uv run` (README, docs/setup.md)."""
+    from immerscore.export.review import pick_command
+
+    assert pick_command("stories/ep00-la-crue", "0123456789abcdef", 2) == (
+        "uv run --project engine immerscore pick stories/ep00-la-crue 0123456789abcdef 2"
+    )
+    assert pick_command("my story", "0123456789abcdef", 1, "fake") == (
+        "uv run --project engine immerscore --engine fake pick 'my story' 0123456789abcdef 1"
+    )
