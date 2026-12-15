@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  engine:
+    name: Engine (immerscore)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install the engine (no model)
+        run: uv sync --project engine --locked
+      - name: Lint
+        run: uv run --project engine ruff check engine
+      - name: Tests
+        run: uv run --project engine pytest
+      - name: Check the reference story
+        run: uv run --project engine immerscore check stories/ep00-la-crue
+      - name: Render the reference story with the fake engine
+        run: uv run --project engine immerscore --engine fake render stories/ep00-la-crue --strict
+      - name: Nothing written in the story folder
+        run: git diff --exit-code -- stories && test -z "$(git status --porcelain -- stories)"
+
+  web:
+    name: Web
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run typecheck
+      - run: npm run build
