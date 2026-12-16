@@ -57,6 +57,7 @@ _HEADING = re.compile(r"^(#+)(\s+.*)?$")
 _BAD_HEADING = re.compile(r"^(#{2,})[^#\s]")  # `##scene intro`: no space after the '#' signs
 _TRANSITION = re.compile(r"^->\s*(\S+)\s*(.*)$")
 _DIRECTIVE = re.compile(r"^@(\S+)\s*(.*)$")
+_DIGITS = re.compile(r"[0-9]+")
 
 STATUSES = ("draft", "review", "published")
 FRONT_FIELDS = ("id", "title", "lang", "version", "status", "start", "flags", "defaults", "variants", "proper_nouns")
@@ -741,7 +742,8 @@ def _parse_param(key: str, value: str | bool) -> Any:
     if key == "engine":
         return value if ENGINE_ID.match(value) else _Invalid(f"invalid engine id '{value}'")
     if key == "seed":
-        return int(value) if value.isdigit() else _Invalid(f"invalid seed '{value}' (use a whole number)")
+        # ASCII digits only: str.isdigit() accepts '²', which int() refuses.
+        return int(value) if _DIGITS.fullmatch(value) else _Invalid(f"invalid seed '{value}' (use a whole number)")
     if key == "file":
         path = Path(value)
         if path.is_absolute() or ".." in path.parts:
@@ -941,6 +943,8 @@ def _parse_talk(raw: _RawNode, report: Reporter) -> Talk:
     replies = block.mapping("replies")
     if replies:
         for reply_id in replies.data:
+            if not SNAKE.match(str(reply_id)):  # the manifest schema needs snake_case reply ids
+                replies.error(reply_id, f"invalid reply id '{reply_id}' (use snake_case)")
             clip = _clip(replies, str(reply_id))
             if clip is not None:
                 talk.replies[str(reply_id)] = clip

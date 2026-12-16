@@ -342,3 +342,34 @@ def test_silent_scene_and_silent_loop_do_not_fail(tmp_path):
     json.dumps(loop.report())
     clip = rendered.mixer.mix_clips("c", "rich", rendered.mixer.mix_scene("s", "rich"))["c:reprompt"]
     assert math.isfinite(clip.lufs) and clip.true_peak_dbtp <= -1.0
+
+
+def test_clips_reach_their_target_when_the_limiter_works_hard(tmp_path):
+    """Sparse dialogue between loud effects: the clip target needs make-up gain after the limiter."""
+    body = """[AMBIENCE pluie | id=rain]
+[SFX riviere | id=river, loop, pos=left-far]
+
+Tu sors.
+
+[SFX pas dans la boue | pos=front-near, dur=10s, wait]
+
+BASTIEN: Alors ?
+
+[SFX tonnerre | pos=right-far, dur=8s, wait]"""
+    rendered = render(tmp_path, body, after="choice")
+    scene = rendered.mixer.mix_scene("s", "rich")
+    clip = rendered.mixer.mix_clips("c", "rich", scene)["c:reprompt"]
+    assert clip.lufs == pytest.approx(clip.target_lufs, abs=0.5)
+    assert clip.true_peak_dbtp <= -1.0
+
+
+def test_clips_after_a_scene_without_dialogue_aim_at_the_program_level(tmp_path):
+    """No spoken line in the preceding scene: the clips sit at -16 LUFS in both variants."""
+    body = "[AMBIENCE pluie | id=rain]\n\n[SFX on frappe à la porte | pos=front-near, dur=3s, wait]"
+    rendered = render(tmp_path, body, after="choice")
+    for variant in ("plain", "rich"):
+        scene = rendered.mixer.mix_scene("s", variant)
+        clip = rendered.mixer.mix_clips("c", variant, scene)["c:reprompt"]
+        assert clip.target_lufs == master.MASTER_LUFS
+        assert clip.lufs == pytest.approx(master.MASTER_LUFS, abs=0.5)
+        assert clip.true_peak_dbtp <= -1.0

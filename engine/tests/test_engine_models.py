@@ -88,7 +88,7 @@ def mlx(monkeypatch):
 def test_importing_immerscore_needs_no_model_library():
     code = (
         "import sys, immerscore.cli, immerscore.plan, immerscore.generate, immerscore.engines.tts_voxtral, "
-        "immerscore.engines.tts_chatterbox, immerscore.engines.stt_mlx_whisper; "
+        "immerscore.engines.tts_chatterbox, immerscore.engines.stt_mlx_whisper, immerscore.engines.stableaudio3; "
         "print(sorted(m for m in ('mlx', 'mlx_audio', 'mlx_whisper', 'mistral_common') if m in sys.modules))"
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
@@ -231,7 +231,9 @@ def test_registry_creates_every_engine_of_engines_yaml():
     assert registry.create("voxtral", "tts").model == "mlx-community/Voxtral-4B-TTS-2603-mlx-4bit"
     assert registry.create("chatterbox", "tts").license == "MIT"
     assert registry.create("mlx-whisper", "stt").model == "mlx-community/whisper-large-v3-turbo"
-    for engine_id in ("woosh", "stableaudio3", "soulx"):
+    assert registry.create("stableaudio3", "music").model == "mlx-community/stable-audio-3-small-music"
+    assert "--extra stableaudio3" in registry.create("stableaudio3", "sfx").available()[1]
+    for engine_id in ("woosh", "soulx"):
         ok, reason = registry.create(engine_id, "sfx").available()
-        assert not ok and "spike S2 pending" in reason
+        assert not ok and reason.startswith("no adapter yet")
     assert registry.create("voxtral", "sfx").available()[0] is False

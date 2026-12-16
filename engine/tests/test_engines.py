@@ -81,7 +81,8 @@ def test_registry_reads_the_order_of_engines_yaml():
     # Without mlx-audio (CI, Linux), voxtral is not available, so the first available engine is fake.
     assert registry.select("tts").id == "fake"
     reasons = {engine.id: engine.available()[1] for engine in registry.candidates("sfx")}
-    assert reasons["woosh"] == "not installed, spike S2 pending"
+    assert reasons["stableaudio3"].startswith("mlx_audio not installed (uv sync --project engine --extra stableaudio3")
+    assert reasons["woosh"].startswith("no adapter yet")
 
 
 def test_registry_named_and_forced_engines():

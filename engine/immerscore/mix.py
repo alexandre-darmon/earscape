@@ -48,8 +48,10 @@ is kept, so its filters and limiter see the loop as it plays: wrapped around.
 Talk clips and reprompts (PRD 13.5.7): only the voice. Rich: the character's voice at its position
 (where the preceding scene left it) and room; a `spatial: head` voice stays centred and dry. Plain:
 the plain voice with its prefix. Each clip is normalized to the loudness of the dialogue stem of the
-preceding scene after mastering (`SceneMix.dialogue_lufs`: dialogue bus loudness plus the loudness
-change of the scene's master chain, `chain_change_db`), then true-peak limited at -1.0 dBTP. The
+preceding scene after mastering (`SceneMix.dialogue_lufs`: the dialogue bus with the gains the master
+chain applied to the scene, `audio/master.stem_after_chain`), then true-peak limited at -1.0 dBTP, with
+make-up gain when the limiter lowers the loudness (`audio/master.normalize_limited`). After a scene
+without a spoken line, clips aim at the program level, -16 LUFS, in both variants. The
 preceding scene of a choice or talk node is its single predecessor scene (`preceding_scene`).
 """
 
@@ -110,10 +112,10 @@ class SceneMix:
 
     `audio` is the mastered stereo segment (float32, 48 kHz, (frames, 2)). `stems` holds the buses
     before the master gain (the `dialogue` bus always; others with `Mixer(keep_stems=...)`); the beds
-    are stored after ducking. `dialogue_lufs` is the loudness of the dialogue stem after mastering:
-    dialogue bus loudness plus `chain_change_db(master)`, the master gain minus what the compressor and
-    limiter took away (-inf when the scene has no spoken line). It is the target of the talk clips that
-    follow the scene. `dialogue_bus_lufs` is the dialogue bus before the master.
+    are stored after ducking. `dialogue_lufs` is the loudness of the dialogue stem after mastering: the
+    dialogue bus with the gains the master chain applied to the scene (`master.stem_after_chain`), -inf
+    when the scene has no spoken line. It is the target of the talk clips that follow the scene.
+    `dialogue_bus_lufs` is the dialogue bus before the master.
     """
 
     node: str
@@ -395,7 +397,11 @@ class Mixer:
         audio, report = master.master(mixed)
         audio = fade_out(audio, SEGMENT_FADE_S)
         dialogue_bus_lufs = master.integrated_lufs(buses["dialogue"])
-        dialogue_lufs = dialogue_bus_lufs + chain_change_db(report)
+        dialogue_lufs = (
+            master.integrated_lufs(master.stem_after_chain(buses["dialogue"], mixed, audio))
+            if math.isfinite(dialogue_bus_lufs)
+            else -math.inf
+        )
         positions = {name: timeline.position_at_end(name) for name in timeline.characters}
         end_state = EndState(
             time=timeline.end,
@@ -522,9 +528,10 @@ class Mixer:
             stereo = rooms.apply_room(placed, room, spatial.reverb_send_db(where.dist), member.occluded)
         target = preceding.dialogue_lufs
         if not math.isfinite(target):
-            target = master.ASSET_LUFS + preceding.master.gain_db  # a scene without dialogue: lines would sit here
-        audio = master.normalize_lufs(stereo, target)
-        audio, _ = master.limit(audio)
+            # No spoken line in the scene: the program level, the same in both variants. The master gain
+            # of a quiet bed can be +25 dB, and a plain segment without lines is silent (gain 0).
+            target = master.MASTER_LUFS
+        audio = master.normalize_limited(stereo, target)
         audio = fade_out(audio, SEGMENT_FADE_S)
         return ClipMix(
             node=node_id,
@@ -539,18 +546,6 @@ class Mixer:
             text=text,
             key=asset.key,
         )
-
-
-def chain_change_db(report: master.MasterReport) -> float:
-    """How much the master chain changed the loudness of a segment: lufs_after - lufs_before.
-
-    It is the master gain minus what the compressor and the limiter took away (about 1 dB on speech),
-    so the dialogue bus loudness plus this value is the loudness of the dialogue as it is heard in the
-    mastered segment. A silent segment falls back to the master gain.
-    """
-    if math.isfinite(report.lufs_before) and math.isfinite(report.lufs_after):
-        return report.lufs_after - report.lufs_before
-    return report.gain_db
 
 
 def _master_loop(loop: np.ndarray, gain_db: float) -> tuple[np.ndarray, master.MasterReport]:

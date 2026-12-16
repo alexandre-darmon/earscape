@@ -326,3 +326,43 @@ def test_report_shape_and_progress(tmp_path):
     assert any(message.startswith("fake: intro:2 take 1") for message in messages)
     assert report.summary_lines()[0].startswith("generate: fake: 5 generated, 0 cached, 0 failed, 8 takes")
     assert np.isfinite(report.seconds)
+
+
+def test_a_cast_member_on_the_file_engine_falls_back_to_the_next_tts_engine(tmp_path):
+    """PRD 21 Q13: the file engine refuses spoken lines; generation falls back and reports it."""
+    cast = MINI_CAST_FILE
+    folder = write_story(tmp_path, MINI_SCORE, cast)
+    engines = {"dummy": DummyEngine("dummy", "tts"), "dummystt": DummyStt()}
+    registry = TestRegistry(CONFIG, engines)
+    plan = plan_story(load_story(folder)[0], tmp_path, registry)
+    line = plan.asset("rich", "intro:2")
+    assert (line.engine, line.fallbacks) == ("file", ["dummy", "fake"])
+    report = run(plan, registry, Lock.load(lock_path(tmp_path, folder, "mini")), tmp_path)
+    assert report.ok, report.failed
+    moved = [item for item in report.fallbacks if item["ref"] == "intro:2"]
+    assert [(item["from"], item["to"]) for item in moved] == [("file", "dummy")]
+    assert "the file engine needs a cue with file=" in moved[0]["reason"]
+
+
+def test_a_file_cue_that_cannot_be_read_does_not_fall_back(tmp_path):
+    """The owner chose that file: a placeholder or a generated sound in its place would hide the problem."""
+    score = MINI_SCORE.replace('[SFX porte qui claque | en="door slam"]', "[SFX porte | file=door.wav]")
+    folder = write_story(tmp_path, score)
+    (folder / "assets" / "door.wav").write_bytes(b"not audio")
+    plan, registry, lock, _ = dummy_setup(tmp_path, score=score)
+    door = plan.asset("rich", "intro:cue:2")
+    assert (door.engine, door.fallbacks) == ("file", [])
+    report = run(plan, registry, lock, tmp_path)
+    assert [item["ref"] for item in report.failed] == ["intro:cue:2"]
+
+
+MINI_CAST_FILE = """NARRATOR:
+  display: "Narrateur"
+  engine: dummy
+  voice: v1
+  spatial: head
+BASTIEN:
+  display: "Bastien"
+  engine: file
+  voice: v2
+"""

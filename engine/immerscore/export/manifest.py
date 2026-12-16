@@ -32,7 +32,7 @@ from typing import Any
 
 from .. import paths
 from ..plan import VARIANTS
-from ..score.model import NARRATOR, Choice, Scene, Story, Talk
+from ..score.model import NARRATOR, Choice, Scene, StateChange, Story, Talk
 
 MANIFEST_SCHEMA = "earscape.manifest/1"
 MANIFEST_FILE = "manifest.json"
@@ -125,6 +125,19 @@ def _unique(values: list[str]) -> list[str]:
     return list(dict.fromkeys(values))
 
 
+def _net_changes(changes: list[StateChange]) -> tuple[list[str], list[str]]:
+    """A scene's @set and @unset lines as `set` and `unset` lists, each flag in one list only.
+
+    `check` applies the lines in file order, so the last line that names a flag wins. The player applies
+    `set`, then `unset`: with each flag in one list, the order no longer matters and both agree.
+    """
+    last: dict[str, str] = {}
+    for change in changes:
+        for flag in change.flags:
+            last[flag] = change.op
+    return [flag for flag, op in last.items() if op == "set"], [flag for flag, op in last.items() if op == "unset"]
+
+
 def _preceding_scene(story: Story, node_id: str) -> str | None:
     from ..mix import preceding_scene
 
@@ -168,8 +181,7 @@ def build_manifest(
                 for variant in chosen
                 if (node.id, variant) in index.segments
             }
-            entry["set"] = _unique([flag for change in node.changes if change.op == "set" for flag in change.flags])
-            entry["unset"] = _unique([flag for change in node.changes if change.op == "unset" for flag in change.flags])
+            entry["set"], entry["unset"] = _net_changes(node.changes)
             entry["next"] = [{"to": item.to, "if": item.if_} for item in node.transitions]
             nodes[node.id] = entry
         elif isinstance(node, Choice):

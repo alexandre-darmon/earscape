@@ -14,6 +14,7 @@ import { EventQueue } from "@/lib/player/events";
 import { storyFromManifest } from "@/lib/player/load";
 import { PlayerSession, RECORDER_MAX_SECONDS, TALK_TIMEOUT_MS, type SessionView, type TalkView } from "@/lib/player/session";
 import type { Phase } from "@/lib/player/survey";
+import type { Manifest } from "@/lib/runtime/manifest";
 import type { TalkResponse } from "@/lib/server/contract";
 import { setStoreForTests, type MemoryStore } from "@/lib/server/db";
 import { clearManifestCache } from "@/lib/server/story";
@@ -88,6 +89,8 @@ interface HarnessOptions {
   recorder?: FakeRecorder | null;
   /** Answer of /api/talk for each call; without it, calls go to the real route. */
   talk?: (form: TalkForm, call: number) => TalkReply;
+  /** The published manifest; the fixture by default. */
+  manifest?: Manifest;
 }
 
 function answer(fields: Partial<TalkResponse>): Response {
@@ -126,7 +129,7 @@ function harness(options: HarnessOptions = {}): Harness {
   const audio = new FakeAudioPort();
   const recorder = options.recorder === undefined ? new FakeRecorder() : options.recorder;
   const session = new PlayerSession({
-    loadStory: async () => storyFromManifest(freshManifest(), MANIFEST_URL),
+    loadStory: async () => storyFromManifest(options.manifest ?? freshManifest(), MANIFEST_URL),
     audio,
     api,
     events,
@@ -364,6 +367,44 @@ describe("PlayerSession phase 2: voice and text in the talk scene", () => {
     ]);
   });
 
+  it("sends the built-in not_understood line in the history, but never mixes it up with a reply of that name", async () => {
+    const said = (form: TalkForm, call: number): Response =>
+      call === 1
+        ? answer({ transcript: "Euh", intent: "not_understood", confidence: 0, reason: "too_short" })
+        : answer({ transcript: form.text ?? "", intent: "village", confidence: 0.9 });
+    const play = async (h: Harness): Promise<unknown[]> => {
+      await toTalk(h);
+      h.session.startRecording();
+      await settle();
+      h.session.stopRecording();
+      await settle();
+      await h.audio.finishClip();
+      await h.audio.finishClip();
+      expect(h.session.showTalkInput("tap")).toBe(true);
+      tap(h, "order");
+      await settle();
+      await h.audio.finishClip();
+      expect(h.session.showTalkInput("text")).toBe(true);
+      expect(h.session.sendText("Le village va être noyé")).toBe(true);
+      await settle();
+      return (h.talkCalls[1]?.form.meta as { history: unknown[] }).history;
+    };
+
+    const usual = harness({ talk: said });
+    expect(await play(usual)).toEqual([
+      { input: "Euh", reply: "not_understood" },
+      { input: "Lui ordonner d'ouvrir la vanne", reply: "r_order" },
+    ]);
+
+    // A reply id may be not_understood (only intent ids reserve it, PRD 11.9).
+    const manifest = JSON.parse(JSON.stringify(freshManifest()).replaceAll('"r_order"', '"not_understood"')) as Manifest;
+    const named = harness({ talk: said, manifest });
+    const history = await play(named);
+    expect(named.audio.log).toContain("clip bastien.r_order.plain"); // the author's reply, not the built-in line
+    // The server reads "not_understood" as the author's reply, so the built-in line is left out.
+    expect(history).toEqual([{ input: "Lui ordonner d'ouvrir la vanne", reply: "not_understood" }]);
+  });
+
   it("stops the recording by itself after 20 seconds and sends it", async () => {
     const h = harness({ talk: () => answer({ transcript: "Le village va être noyé", intent: "village", confidence: 0.9 }) });
     await toTalk(h);
@@ -428,6 +469,69 @@ describe("PlayerSession phase 2: voice and text in the talk scene", () => {
     expect(talkView(h).voice).toBe("idle");
     expect(h.recorder.log).toEqual(["start", "cancel", "cancel"]);
     expect(h.audio.log.filter((entry) => entry === "duck -6")).toEqual([]);
+  });
+
+  it("lets the listener switch to the text field or the tap options while the microphone permission is still pending", async () => {
+    const h = harness({ talk: () => answer({ intent: "order", confidence: 1 }) });
+    let open: () => void = () => undefined;
+    h.recorder.start = () => {
+      h.recorder.log.push("start");
+      return new Promise((resolve) => (open = resolve));
+    };
+    await toTalk(h);
+    expect(h.session.startRecording()).toBe(true);
+    expect(talkView(h).voice).toBe("starting");
+    // « Je ne peux pas parler »: the pending microphone is dropped, the tap options show.
+    expect(h.session.showTalkInput("tap")).toBe(true);
+    expect(talkView(h)).toMatchObject({ panel: "tap", voice: "idle", waiting: false });
+    expect(h.recorder.log).toEqual(["start", "cancel"]);
+    // The permission comes later: the microphone is released at once and nothing records.
+    open();
+    await settle();
+    expect(talkView(h)).toMatchObject({ panel: "tap", voice: "idle" });
+    expect(h.recorder.log).toEqual(["start", "cancel", "cancel"]);
+    expect(h.audio.log.filter((entry) => entry === "duck -6")).toEqual([]);
+    tap(h, "order");
+    await settle();
+    expect(h.audio.pendingClips.at(-1)).toBe("bastien.r_order.plain");
+    // Still not while the microphone records.
+    await h.audio.finishClip();
+    h.recorder.start = () => Promise.resolve();
+    expect(h.session.showTalkInput("voice")).toBe(true);
+    expect(h.session.startRecording()).toBe(true);
+    await settle();
+    expect(talkView(h).voice).toBe("recording");
+    expect(h.session.showTalkInput("text")).toBe(false);
+  });
+
+  it.each([
+    [
+      "a pause",
+      async (h: Harness) => {
+        await h.session.pause();
+        await h.session.resume();
+      },
+    ],
+    ["the page being hidden", async (h: Harness) => h.session.pageHidden()],
+    [
+      "an interruption",
+      async (h: Harness) => {
+        h.audio.emit({ type: "state", state: "interrupted" });
+        h.audio.emit({ type: "state", state: "running" });
+      },
+    ],
+  ])("plays the idle line after a recording dropped by %s (PRD 11.9 step 7)", async (_why, drop) => {
+    const h = harness({ talk: () => answer({ intent: "order", confidence: 1 }) });
+    await toTalk(h);
+    expect(h.session.startRecording()).toBe(true);
+    await settle();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await drop(h);
+    expect(talkView(h)).toMatchObject({ voice: "idle", waiting: false, paused: false });
+    await vi.advanceTimersByTimeAsync(24_000); // idle.after is 25 s in the fixture
+    expect(h.audio.log).not.toContain("clip bastien.idle.plain");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(h.audio.log).toContain("clip bastien.idle.plain");
   });
 
   it("keeps a talk call in progress when the page is hidden", async () => {

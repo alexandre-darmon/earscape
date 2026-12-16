@@ -34,7 +34,11 @@ BASE_MODULES = (
     "num2words",
 )
 # Python module of each model extra (pyproject.toml), and the extra that installs it.
-EXTRAS = (("mlx_audio", "voxtral or chatterbox"), ("mistral_common", "voxtral"), ("mlx_whisper", "whisper"))
+EXTRAS = (
+    ("mlx_audio", "voxtral or chatterbox or stableaudio3"),
+    ("mistral_common", "voxtral"),
+    ("mlx_whisper", "whisper"),
+)
 # API engines and the environment variable that holds their key. None is configured in v0.
 API_ENGINE_KEYS: dict[str, str] = {}
 MIN_FREE_RAM = 0.20  # owner rule: keep at least 20% of RAM free (PRD 17.3)

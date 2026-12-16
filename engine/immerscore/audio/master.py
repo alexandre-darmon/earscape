@@ -296,6 +296,52 @@ def limit(audio: np.ndarray, ceiling_dbtp: float = CEILING_DBTP) -> tuple[np.nda
     return out.astype(np.float32), reduction - trim
 
 
+def normalize_limited(audio: np.ndarray, target_lufs: float, ceiling_dbtp: float = CEILING_DBTP) -> np.ndarray:
+    """Bring a talk clip to `target_lufs` under the true-peak ceiling (PRD 13.5.7).
+
+    Normalize, then limit. When the limiter lowers the loudness, the gain is raised and the limiter
+    runs again (at most four passes), as `master` does for a segment. Silent audio is returned as is.
+    """
+    data = as_frames(audio)
+    loudness = integrated_lufs(data)
+    if not math.isfinite(loudness):
+        return data.astype(np.float32)
+    peaks = frame_peaks(data)
+    gain_db = target_lufs - loudness
+    for attempt in range(MAX_LOUDNESS_PASSES):
+        out, _ = _apply_limiter(data, peaks, gain_db, ceiling_dbtp)
+        error = target_lufs - integrated_lufs(out)
+        if attempt == MAX_LOUDNESS_PASSES - 1 or not math.isfinite(error) or abs(error) <= LOUDNESS_TOLERANCE_LU:
+            break
+        gain_db += error
+    out, _, _ = _enforce_ceiling(out, ceiling_dbtp)
+    return out.astype(np.float32)
+
+
+def stem_after_chain(stem: np.ndarray, mixed: np.ndarray, mastered: np.ndarray) -> np.ndarray:
+    """One stem of a mix as it sounds inside the mastered segment, for example the dialogue bus.
+
+    The master chain is a high-pass, which is linear (the high-passed mix is the sum of the high-passed
+    stems), then gains that change over time: compressor, master gain, limiter and the segment's end
+    fade. Their product, per channel and per frame, is the mastered mix divided by the high-passed mix.
+    Where the mix is close to zero (silence, zero crossings) the gain is taken from its neighbours: it
+    changes slowly (10 ms attack, 5 ms look-ahead). A loudness change measured on the whole mix would
+    be wrong for a stem: when loud effects dominate a scene, the compressor works on the voice alone.
+    """
+    before = highpass(as_frames(mixed)).astype(np.float64)
+    after = as_frames(mastered).astype(np.float64)
+    part = highpass(as_frames(stem)).astype(np.float64)
+    out = np.zeros_like(part)
+    peak = float(np.max(np.abs(before))) if before.size else 0.0
+    frames = np.arange(before.shape[0])
+    for channel in range(before.shape[1]):
+        known = np.abs(before[:, channel]) > 1e-4 * peak
+        if peak > 0.0 and np.any(known):
+            gain = np.interp(frames, frames[known], after[known, channel] / before[known, channel])
+            out[:, channel] = part[:, channel] * gain
+    return out.astype(np.float32)
+
+
 def master(
     stereo: np.ndarray,
     *,

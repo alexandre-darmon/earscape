@@ -194,8 +194,13 @@ class Timeline:
         return None
 
     def continuous_at_end(self) -> list[Source]:
-        """Continuous sources that still play when the scene ends: what the scene's loop is made of."""
-        return [source for source in self.sources if source.continuous and not source.stopped]
+        """Continuous sources that still play when the scene ends: what the scene's loop is made of.
+
+        A source that starts after the end (an `at` past the tail) is never heard, so it is left out.
+        """
+        return [
+            source for source in self.sources if source.continuous and not source.stopped and source.start < self.end
+        ]
 
     def position_at_end(self, name: str) -> Position | None:
         """Where a cast member stands at the end of the scene, if a MOVE moved it; else None."""
@@ -501,6 +506,10 @@ class _Builder:
         for source in timeline.sources:
             if not source.continuous:
                 continue
+            if source.fade_out_at is not None and source.fade_out_at >= timeline.end:
+                # A STOP or a replacement timed after the scene's audio ends does not happen in this scene:
+                # the source plays to the end, so it belongs to the loop and gets the END fade.
+                source.fade_out_at, source.fade_out, source.stopped = None, 0.0, False
             if source.fade_out_at is None and timeline.end_fade:
                 source.fade_out_at = max(timeline.content_end, source.start)
                 source.fade_out = TAIL_S

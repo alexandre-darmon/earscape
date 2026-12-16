@@ -179,9 +179,14 @@ def key_fields(
     style: str | None = None,
     duration: float | None = None,
     seed: int | None = None,
+    lang: str | None = None,
 ) -> dict[str, Any]:
-    """Everything that changes the generated audio (13.3). `reference` is a file hash, never a path."""
-    return {
+    """Everything that changes the generated audio (13.3). `reference` is a file hash, never a path.
+
+    The story language is added only for engines that send it to their model (`uses_lang`), so the keys
+    of the other engines, and the lock entries that hold them, stay the same.
+    """
+    fields = {
         "kind": kind,
         "engine": engine.id,
         "engine_version": str(engine.version),
@@ -195,6 +200,9 @@ def key_fields(
         "duration": round(float(duration), 3) if duration is not None else None,
         "seed": seed,
     }
+    if lang and getattr(engine, "uses_lang", False):
+        fields["lang"] = lang
+    return fields
 
 
 def file_hash(path: Path) -> str:
@@ -370,6 +378,7 @@ class _Planner:
             voice=member.voice,
             reference=self.hash(reference_path) if reference_path else None,
             style=style,
+            lang=self.plan.lang,
         )
         use = Use(variant, node, ref, line, who, text)
         self.add("line", engine, request, fields, use, who=member.name)
@@ -531,7 +540,7 @@ class _Planner:
                 request=request,
                 key_fields=fields,
                 ref=use.ref,
-                fallbacks=self.fallbacks(engine.id, ENGINE_KIND[kind]),
+                fallbacks=self.fallbacks(engine.id, ENGINE_KIND[kind], file_cue="file" in request.params),
                 seed=seed,
                 max_seconds=max_seconds,
                 who=who,
@@ -542,9 +551,13 @@ class _Planner:
         asset.uses.append(use)
         self.plan.places[(use.variant, use.ref)] = key
 
-    def fallbacks(self, engine_id: str, engine_kind: str) -> list[str]:
-        """Engines to try when a generation fails: those after it in the kind's list of engines.yaml."""
-        if self.forced or engine_id == "file":
+    def fallbacks(self, engine_id: str, engine_kind: str, file_cue: bool = False) -> list[str]:
+        """Engines to try when a generation fails: those after it in the kind's list of engines.yaml.
+
+        A cue with `file=` has none: the owner chose that file, so a file that cannot be read stops the
+        render. A cast member on `file` falls back to the kind's engines (PRD 21 Q13).
+        """
+        if self.forced or file_cue:
             return []
         try:
             order = self.registry.order(engine_kind)

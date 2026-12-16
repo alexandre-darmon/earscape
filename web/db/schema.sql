@@ -3,8 +3,11 @@
 -- How to apply it on Neon:
 --   1. In the Vercel dashboard, add Neon from the Marketplace (region: Frankfurt, eu-central-1).
 --      Vercel then sets DATABASE_URL for the project.
---   2. Copy DATABASE_URL into web/.env.local (never commit it).
---   3. From the repository root: psql "$DATABASE_URL" -f web/db/schema.sql
+--   2. Copy DATABASE_URL into the repository's root .env, never into web/.env.local: there, every
+--      `npm run dev` session would be written to the test database (docs/setup.md, section 6).
+--      Never commit it.
+--   3. From the repository root, load it into your shell (set -a; source .env; set +a), then:
+--      psql "$DATABASE_URL" -f web/db/schema.sql
 --      (or paste this file into the SQL Editor of the Neon console and run it).
 -- Safe to run again: every statement uses "if not exists". A table created by an older version of
 -- this file keeps its old constraints. Before Test 1 there is no data to keep, so drop the five tables

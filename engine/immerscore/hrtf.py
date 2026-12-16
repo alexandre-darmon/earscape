@@ -5,15 +5,18 @@ ignores (the repository never holds the file), checks that it opens with h5py an
 `audio.spatial.HrtfSpatializer` reads, and prints the line to put in engines.yaml. The spatializer
 stays `simple` until the owner sets `spatial.mode: hrtf` (PRD 21, Q4).
 
-Dataset: SADIE II (University of York), dummy head D2 (Neumann KU100), 48 kHz, 256-tap impulse
-responses. Of the three candidates of the PRD, it has the most permissive license (Apache 2.0, which
-allows publishing audio rendered with it, commercial use included); HUTUBS is CC BY 4.0 (credit
-required) and the terms of the MIT KEMAR SOFA files are less clear. It is also measured at 48 kHz, the
-rate of the engine, so nothing is resampled. See docs/third-party.md.
+Dataset: SADIE II (University of York), version 2-2 on Zenodo, subject D1 (Neumann KU 100 dummy head),
+48 kHz, 256-tap impulse responses. Subject D2 is the KEMAR head: an earlier version of this file
+downloaded D2 and labeled it KU100 (docs/spikes/s2-desk-research.md, section 2c; PRD 21, Q62). Of the
+three candidates of the PRD, it has the most permissive license (Apache 2.0, which allows publishing
+audio rendered with it, commercial use included); HUTUBS is CC BY 4.0 (credit required) and the terms of
+the MIT KEMAR SOFA files are less clear. It is also measured at 48 kHz, the rate of the engine, so
+nothing is resampled. See docs/third-party.md.
 
-Not verified from the build machine: its network blocked www.york.ac.uk, so the URL, the name of the
-file inside the archive and the license come from the dataset's published documentation and were not
-checked against the live pages, and `SHA256` is not pinned yet. The download prints the SHA-256 it
+Not verified from the build machine: its network blocked zenodo.org and www.york.ac.uk, so the URL, the
+name of the file inside the archive and the license come from web search and third-party notices and
+were not checked against the live pages, and `SHA256` is not pinned yet. A third party that pins the
+same archive reports the SHA-256 in `docs/setup.md`, section 1. The download prints the SHA-256 it
 got; once the owner has checked the file and the license page, the hash goes into `SHA256` and every
 later download is verified. The archive member is found by name, else by "48K" in its name.
 """
@@ -31,11 +34,11 @@ from pathlib import Path
 
 from . import paths
 
-DATASET = "SADIE II, D2 (Neumann KU100), 48 kHz"
+DATASET = "SADIE II, D1 (Neumann KU 100), 48 kHz"
 LICENSE = "Apache-2.0"
 HOMEPAGE = "https://www.york.ac.uk/sadie-project/database.html"
-URL = "https://www.york.ac.uk/sadie-project/Resources/SADIEIIDatabase/D2/D2_HRIR_SOFA.zip"
-FILE = "D2_48K_24bit_256tap_FIR_SOFA.sofa"  # the file kept from the archive
+URL = "https://zenodo.org/records/12092466/files/D1_HRIR_SOFA.zip?download=1"
+FILE = "D1_48K_24bit_256tap_FIR_SOFA.sofa"  # the file kept from the archive
 SHA256: str | None = None  # of the download at URL; None until the owner pins it (see the docstring)
 MAX_BYTES = 300 * 1024 * 1024
 TIMEOUT_S = 60.0

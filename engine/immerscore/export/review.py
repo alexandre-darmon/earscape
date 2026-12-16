@@ -11,8 +11,9 @@ Sections:
 - Segments: for each scene and variant a player, the loop of rich scenes followed by a choice or a
   talk node, and the clips of choice and talk nodes (reprompt, replies, fillers).
 - Assets: for each asset its text or prompt, every take with a player and its scores, the chosen
-  take (automatic or picked by the owner), and the command `immerscore pick <story> <key> <take>`
-  with a copy button. Flagged assets (every take fails a check) are highlighted.
+  take (automatic or picked by the owner), and the command
+  `uv run --project engine immerscore pick <story> <key> <take>` with a copy button. Flagged assets
+  (every take fails a check) are highlighted.
 - Casting: the candidates written by `immerscore cast`, when there are any.
 
 Usage: `write_review(path, review_data(...))`. The page copy is in English, like the command line.
@@ -33,9 +34,13 @@ REVIEW_DIR = "review"
 
 
 def pick_command(story_arg: str, key: str, take: int, forced: str | None = None) -> str:
-    """`immerscore pick <story> <key> <take>`, with `--engine fake` when the render forced it."""
+    """`uv run --project engine immerscore pick <story> <key> <take>`, with `--engine fake` when the render forced it.
+
+    The owner pastes it in the repository root, like every immerscore command of the README: after
+    `uv sync --project engine`, a bare `immerscore` is not on the PATH.
+    """
     engine = f"--engine {forced} " if forced else ""
-    return f"immerscore {engine}pick {shlex.quote(story_arg)} {key} {take}"
+    return f"uv run --project engine immerscore {engine}pick {shlex.quote(story_arg)} {key} {take}"
 
 
 def asset_entry(

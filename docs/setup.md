@@ -29,32 +29,79 @@ The scripts read the process environment first, then these files. `immerscore pu
 - [ ] Install the engine with the model extras (Apple Silicon only):
 
   ```sh
-  uv sync --project engine --extra voxtral --extra chatterbox --extra whisper
+  uv sync --project engine --extra voxtral --extra chatterbox --extra whisper --extra stableaudio3
   ```
 
   `uv run` keeps the extras. A later `uv sync --project engine` without the `--extra` flags removes them: run the line above again.
-- [ ] Run `uv run --project engine immerscore doctor`. Expect `OK` for Python 3.12, uv, ffmpeg, `AAC encoder: aac_at` (Apple's encoder; Homebrew's ffmpeg has it), RAM and the three extras. The model lines say `not downloaded yet (fetched on first use)`: Voxtral (about 2.5 GB), Chatterbox and Whisper large-v3-turbo download from Hugging Face the first time they are used. Checked here on Linux: 6 items missing (the extras and models), 0 required, exit code 0.
-- [ ] Run `uv run --project engine immerscore doctor --fetch-assets`. It downloads the SADIE II HRTF file (subject D2, Neumann KU100, 48 kHz) into `.cache/immerscore/hrtf/` and prints its SHA-256 and a line for `engines.yaml`. Before using it (PRD 21, Q4 and Q20):
-  1. Read the license at <https://www.york.ac.uk/sadie-project/database.html> and check that it is Apache 2.0, as `docs/third-party.md` says.
-  2. Write the printed SHA-256 as `SHA256` in `engine/immerscore/hrtf.py`, so a later download is checked.
-  3. Set `spatial: { mode: hrtf, sofa: <the printed path> }` in `engines.yaml`. Until then the `simple` spatializer is used; it needs no file.
+- [ ] Run `uv run --project engine immerscore doctor`. Expect `OK` for Python 3.12, uv, ffmpeg, `AAC encoder: aac_at` (Apple's encoder; Homebrew's ffmpeg has it), RAM and the three extra modules (`mlx_audio`, `mistral_common`, `mlx_whisper`). The model lines say `not downloaded yet (fetched on first use)`: Voxtral (about 2.5 GB), Chatterbox, Whisper large-v3-turbo and the two Stable Audio 3 small models (`stableaudio3-sfx` and `stableaudio3-music`) download from Hugging Face the first time they are used. Checked here on Linux: 8 items missing (the extras and models), 0 required, exit code 0.
+- [ ] Choose and fetch the HRTF file (PRD 21, Q4, Q20 and Q62). Until this is done, the `simple` spatializer is used; it needs no file. The S2 desk research ([docs/spikes/s2-desk-research.md](spikes/s2-desk-research.md), question 2) keeps SADIE II (Apache 2.0, 48 kHz). `engine/immerscore/hrtf.py` now downloads subject D1, the Neumann KU 100 head, from Zenodo record 12092466 (an earlier version downloaded D2, which is the KEMAR head, and labeled it KU100).
+  1. Open the Zenodo record <https://zenodo.org/records/12092466> (SADIE II, version 2-2) and the project page <https://www.york.ac.uk/sadie-project/database.html>. Check that the license is Apache 2.0 and which subject is the KU 100.
+  2. Nothing to change if the KU 100 suits you. To use the KEMAR head (D2) instead, ask a coding agent to change `DATASET`, `URL` and `FILE` in `engine/immerscore/hrtf.py` and the SADIE II row of `docs/third-party.md`.
+  3. Run `uv run --project engine immerscore doctor --fetch-assets`. It downloads the archive, keeps the 48 kHz SOFA file in `.cache/immerscore/hrtf/`, and prints the SHA-256 of the download and a line for `engines.yaml`. For the D1 archive from Zenodo, a third party reports `366321fa78f211bacc0ec6bea96701625b196a5db54ec16748b0eab0b9705f75`: if the printed hash differs, stop and check the file.
+  4. Write the printed SHA-256 as `SHA256` in `engine/immerscore/hrtf.py`, so a later download is checked.
+  5. Set `spatial: { mode: hrtf, sofa: <the printed path> }` in `engines.yaml`. After the next render, the `Left and right` row of `eval-report.md` must pass. Record the head and the hash in `docs/decisions.md`.
 - [ ] Optional, for cue translation: install Ollama (`brew install ollama`, then start the Ollama app or `ollama serve`), pull a model (`ollama pull <model>`, for example `qwen2.5:7b`), check its license, and set in `engines.yaml`:
 
   ```yaml
   translate: { engine: ollama, model: "<model>" }
   ```
 
-  Add the model and its license to `docs/third-party.md`. Translation is only used for cues without `en=` whose engine needs an English prompt, which means after spike S2 adds a sound model. Every cue of the reference story already has `en=`, so the reference story does not need it (PRD 21, Q19).
+  Add the model and its license to `docs/third-party.md`. Translation is only used for cues without `en=` whose engine needs an English prompt (`stableaudio3`; the `library`, `file` and `fake` engines do not). Every cue of the reference story already has `en=`, so the reference story does not need it (PRD 21, Q19).
 
 ## 2. Sound sources for the rich version
 
 **Not run here** (needs sound files or the Mac).
 
-Today no sound model is installed: `woosh`, `stableaudio3` and `soulx` wait for spike S2 (PRD 18.1). Without a sound source, ambiences, effects, music and singing fall back to the `fake` engine, and `immerscore publish` refuses a render that holds fake audio. Before the first real render, choose at least one of:
+The S2 desk research ([docs/spikes/s2-desk-research.md](spikes/s2-desk-research.md)) put `stableaudio3` (Stable Audio 3 small through mlx-audio, the `stableaudio3` extra) first for effects, ambiences and music: `sfx: [stableaudio3, woosh, library, fake]`, `music: [stableaudio3, library, fake]`, `sing: [soulx, file, fake]` in `engines.yaml`. It was reading only: the engine has never run on a Mac. `woosh` and `soulx` have no adapter, and no model sings: `SING` cues need a recording. No API engine is used (decision D3; PRD 21, Q60). Without a sound source, ambiences, effects, music and singing fall back to the `fake` engine, and `immerscore publish` refuses a render that holds fake audio. Before the first real render, choose at least one of:
 
 - [ ] **A local sound library** (works today). Make a folder that git ignores, for example `.cache/library/`, with CC0 sound files and an `index.csv` with the columns `file, keywords, license, source` (keywords separated by `;`). Set `library: { path: .cache/library }` in `engines.yaml`. `doctor` then shows `library (ok)` for `sfx` and `music`. Add the library and its source to `docs/third-party.md`.
-- [ ] **Spike S2** (2 hours per candidate): ask a coding agent to add one engine file per model that runs on the Mac, then set the order in `engines.yaml`.
-- [ ] **Recorded files**: a cue with `file=<name>` plays `assets/<name>`, with one line in `assets/LICENSES.md`. The library does not serve `SING` cues, so the reference story's humming behind a window needs a recording (a phone is enough, PRD 19) or a singing model from spike S2. Recordings are ignored by git; see PRD 21, Q14 before pushing a story that names one.
+- [ ] **Spike S2 with Stable Audio 3 small** (time box: 2 hours). Steps:
+  1. With the `stableaudio3` extra installed (section 1), `doctor` shows `uses stableaudio3` for `sfx` and `music`.
+  2. The weights may be gated on Hugging Face. With a Hugging Face account, open the model pages and accept the Stability AI Community License if asked, then log in once: `uv run --project engine hf auth login`. Read the license line of each model card and correct the Stable Audio 3 rows of `docs/third-party.md` if they differ.
+  3. Close other large apps, then generate the five test prompts of the research, two seeds each, into `.cache/s2/` (ignored by git). It prints the time, the peak memory of the model and the free RAM of each clip:
+
+     ```sh
+     mkdir -p .cache/s2
+     uv run --project engine python - <<'EOF'
+     import time
+
+     import numpy as np
+     import psutil
+     import soundfile as sf
+     from mlx_audio.music import load
+
+     PROMPTS = {  # the five test prompts of docs/spikes/s2-desk-research.md: name, en= prompt, seconds
+         "small-sfx": [
+             ("1-rain", "heavy rain on slate roofs, wind in the trees, night", 30),
+             ("2-sluice", "flood water crashing against a large iron sluice gate", 30),
+             ("3-door", "wooden door closing, then footsteps in thick mud", 4),
+             ("4-bell", "bronze bell ringing three times, close", 5),
+         ],
+         "small-music": [("5-cello", "slow low cello drone, suspense, sparse", 30)],
+     }
+     for model_name, prompts in PROMPTS.items():
+         started = time.time()
+         model = load(f"mlx-community/stable-audio-3-{model_name}")
+         print(f"{model_name}: loaded in {time.time() - started:.1f} s")
+         for name, text, seconds in prompts:
+             for seed in (1, 2):
+                 started = time.time()
+                 result = next(iter(model.generate(text=text, duration=seconds, steps=8, seed=seed)))
+                 took = time.time() - started
+                 audio = np.asarray(result.audio, dtype=np.float32)
+                 sf.write(f".cache/s2/{name}-seed{seed}.wav", audio, getattr(result, "sample_rate", 44100))
+                 ram = psutil.virtual_memory()
+                 print(f"{name} seed {seed}: {took:.1f} s for {seconds} s of audio, "
+                       f"peak {getattr(result, 'peak_memory_usage', 'unknown')} GB, "
+                       f"free RAM {100 * ram.available / ram.total:.0f}%")
+         del model
+     EOF
+     ```
+
+     The first run also downloads the two models. Run it twice to read the time without the download.
+  4. Listen to the WAV files on headphones and score each prompt from 1 to 5. Pass: an average of at least 3.5, no prompt below 3, and free RAM at 20% or more on every line. The bell has no `dur=` in the story, so the engine makes it 5 seconds long and cuts the silence around it (PRD 21, Q63): if a one-shot effect needs more time, give its cue a `dur=`.
+  5. Write the results in a section "Results on the Mac" at the end of `docs/spikes/s2-desk-research.md`, keep or change the order in `engines.yaml`, and record the decision in `docs/decisions.md`. The loop seams of prompts 1 and 2 are measured by the first real render (section 3, `Loop seam` row of `eval-report.md`). Woosh and SoulX-Singer have no adapter: try them only if Stable Audio 3 fails (PRD 21, Q61).
+- [ ] **Recorded files**: a cue with `file=<name>` plays `assets/<name>`, with one line in `assets/LICENSES.md`. The library does not serve `SING` cues, so the reference story's humming behind a window needs a recording (a phone is enough, PRD 19): no singing model has an adapter. Recordings are ignored by git; see PRD 21, Q14 before pushing a story that names one.
 
 ## 3. Casting and the first real render
 
@@ -118,20 +165,26 @@ Today no sound model is installed: `woosh`, `stableaudio3` and `soulx` wait for 
 **Not run here** (needs Vercel and Neon).
 
 - [ ] In the Vercel dashboard, Storage, create a Neon Postgres database from the Marketplace. Region: Frankfurt (AWS `eu-central-1`), so data stays in the EU (PRD 17.4). Postgres 15 or later (Neon's default is newer). Connect it to the project: Vercel then sets `DATABASE_URL`.
-- [ ] Copy the connection string (from the Neon console, or the database page in Vercel) into your `.env` as `DATABASE_URL=...`. Not into `web/.env.local`.
+- [ ] Copy the connection string (from the Neon console, or the database page in Vercel) into your `.env` as `DATABASE_URL=...`. Not into `web/.env.local`: there, every `npm run dev` session would be written to the test database.
+- [ ] In a terminal at the repository root, put `psql` on your PATH and load `.env` into your shell. The `psql` commands of this section and the next ones expect both:
+
+  ```sh
+  export PATH="$(brew --prefix libpq)/bin:$PATH"
+  set -a; source .env; set +a
+  ```
+
 - [ ] Apply the schema from the repository root:
 
   ```sh
-  "$(brew --prefix libpq)/bin/psql" "$DATABASE_URL" -f web/db/schema.sql
+  psql "$DATABASE_URL" -f web/db/schema.sql
   ```
 
   Or paste `web/db/schema.sql` into the SQL Editor of the Neon console and run it. It can be run again safely. If tables exist from an older version of the file, drop them first (the file's header says how): there is no data to keep before Test 1.
 - [ ] Redeploy, so the app uses the database. Without `DATABASE_URL` the app still works but keeps nothing (an error line in the Vercel logs says so).
-- [ ] The `psql` commands of the next sections expect `psql` on your PATH and `DATABASE_URL` in your shell. In a terminal at the repository root: `export PATH="$(brew --prefix libpq)/bin:$PATH"` and `set -a; source .env; set +a`.
 
 ## 7. Vercel Blob, publish and test links
 
-**Not run here**, except `publish --dry-run --allow-fake`, **checked here** on the fake render: 40 files listed (the manifest, 36 AAC files, 2 FLAC loops, then `current.json`), nothing uploaded, and two notes that `TEST_TOKENS` and `PUBLIC_BASE_URL` were not set.
+**Not run here**, except `publish --dry-run --allow-fake`, **checked here** on the fake render: 40 files listed (36 AAC files, 2 FLAC loops and the manifest, then `current.json`), nothing uploaded, and two notes that `TEST_TOKENS` and `PUBLIC_BASE_URL` were not set.
 
 - [ ] In the Vercel dashboard, Storage, create a Blob store and connect it to the project. If Vercel asks for a region, pick one in the EU. Copy its read-write token into your `.env` as `BLOB_READ_WRITE_TOKEN=...`.
 - [ ] Fill your `.env` (repository root):
@@ -144,7 +197,7 @@ Today no sound model is installed: `woosh`, `stableaudio3` and `soulx` wait for 
   STORY_ID=ep00-la-crue
   ```
 
-- [ ] Install the web dependencies once (the upload script uses them): `cd web && npm install`.
+- [ ] Install the web dependencies once: `cd web && npm install`. The upload script that `publish` runs needs the packages of `web/` (`tsx`, `@vercel/blob`), and `publish` never downloads them: it stops with an error until this is done.
 - [ ] Check without uploading: `uv run --project engine immerscore publish stories/ep00-la-crue --dry-run`. It refuses when a blocking eval failed or was not measured, when the render holds fake audio, or when the manifest's version differs from `version` in `story.score.md`.
 - [ ] Publish: `uv run --project engine immerscore publish stories/ep00-la-crue`. It uploads the manifest and the audio files it names, then `current.json`, and prints `STORY_BASE_URL=...` and one test link per tester, sorted by label; EVAL links are marked as dry runs.
 - [ ] The first time: set `STORY_BASE_URL` in Vercel to the printed value and redeploy.
@@ -218,6 +271,7 @@ Today no sound model is installed: `woosh`, `stableaudio3` and `soulx` wait for 
   ```
 
   It must reach 90% or more with 0 critical errors. The report goes to `docs/tests/talk-eval-<date>.md`.
+- [ ] Real transcripts for the golden set (O6, PRD 16.2) stay out of git (PRD 21, Q38): copy `stories/ep00-la-crue/talk-golden.jsonl` to a file under `.cache/`, add the labeled transcripts there, and pass it with `--golden .cache/<file>.jsonl`. The report of such a file goes to `.cache/immerscore/talk-eval/`, not to `docs/tests/`, because it quotes the failed inputs.
 - [ ] M5 acceptance: play 20 spoken turns with an EVAL link, then read their latency (target p50 at most 2.5 s, p95 at most 4 s). The player logs it in each `talk_turn` event, from the end of the recording to the server's answer; the reply starts right after:
 
   ```sql

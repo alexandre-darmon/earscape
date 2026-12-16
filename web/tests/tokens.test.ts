@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { isEvalTester } from "@/lib/server/contract";
 import { parseTestTokens, testerForToken } from "@/lib/server/tokens";
 
 describe("TEST_TOKENS", () => {
@@ -12,6 +13,13 @@ describe("TEST_TOKENS", () => {
     expect(tokens.get("k7f3")).toBe("T01");
     expect(tokens.get("p2m9")).toBe("T02");
     expect(tokens.size).toBe(2);
+  });
+
+  it("trims the label, so a stray space never turns an EVAL dry run into a real tester (same rule as immerscore)", () => {
+    const raw = '{"k1": " EVAL01", "k2": "T03 "}';
+    expect(testerForToken("k1", raw)).toBe("EVAL01");
+    expect(isEvalTester(testerForToken("k1", raw) ?? "")).toBe(true);
+    expect(testerForToken("k2", raw)).toBe("T03");
   });
 
   it("is empty when the variable is missing or blank", () => {

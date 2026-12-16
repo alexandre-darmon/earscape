@@ -187,7 +187,8 @@ def test_review_page_lists_takes_picks_and_casting_candidates(tmp_path, capsys):
     assert len(line["takes"]) == 2 and line["chosen_take"] in (1, 2) and line["chosen_by"] == "auto"
     assert [take["chosen"] for take in line["takes"]].count(True) == 1
     assert all((out / take["src"]).is_file() for take in line["takes"])
-    assert line["takes"][0]["command"] == f"immerscore --engine fake pick {folder} {line['key']} 1"
+    command = f"uv run --project engine immerscore --engine fake pick {folder} {line['key']} 1"
+    assert line["takes"][0]["command"] == command
     assert f'data-copy="{line["takes"][0]["command"]}"' in page
     group = next(group for group in data["casting"] if group["name"] == "BASTIEN")
     assert len(group["candidates"]) == 2 and all((out / item["src"]).is_file() for item in group["candidates"])

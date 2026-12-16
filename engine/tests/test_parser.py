@@ -472,3 +472,13 @@ def test_dialogue_variants():
         ("JOUBERT", None, "Là."),
     ]
     assert nodes["intro"].lines[2].params["pos"].name == "right-near"
+
+
+@pytest.mark.parametrize("seed", ["²", "１２", "-3", "1.5", "x"])
+def test_a_seed_that_is_not_ascii_digits_is_an_error_not_a_crash(seed):
+    from immerscore.score.parser import Reporter, parse_cue
+
+    findings = []
+    cue = parse_cue(12, f"[AMBIENCE pluie | seed={seed}]", 1, Reporter("story.score.md", findings))
+    assert [item.message for item in findings] == [f"invalid seed '{seed}' (use a whole number)"]
+    assert cue is None or "seed" not in cue.params

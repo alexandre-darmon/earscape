@@ -178,10 +178,14 @@ export function checkManifestShape(value: unknown, storyId: string): Manifest {
   return manifest;
 }
 
-/** Every { src, duration } of a manifest, with a path for messages. */
+/**
+ * Every { src, duration } of a manifest, with a path for messages. An object counts as an audio
+ * reference when its `src` is not itself an object: `src` is also a valid node id and reply id, and
+ * then it names a node or a reply (an object), not a file.
+ */
 function visitAudio(value: unknown, visit: (ref: { src: string; duration: number }, where: string) => void, where = ""): void {
   if (!isObject(value) && !Array.isArray(value)) return;
-  if (isObject(value) && "src" in value) {
+  if (isObject(value) && "src" in value && !isObject(value.src)) {
     visit({ src: String(value.src), duration: Number(value.duration) }, where || "manifest");
     return;
   }

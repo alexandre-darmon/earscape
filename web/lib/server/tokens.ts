@@ -34,10 +34,12 @@ export function parseTestTokens(raw: string | undefined): TestTokens {
     return tokens;
   }
 
-  for (const [token, label] of Object.entries(data)) {
+  for (const [token, value] of Object.entries(data)) {
+    // Trimmed, as immerscore reads it (is_dry_run_label): " EVAL01" is an EVAL dry run on both sides.
+    const label = typeof value === "string" ? value.trim() : value;
     // A label the database cannot store would make every session of that link fail: the link is closed instead.
     const storable = typeof label === "string" && label.length <= MAX_LABEL_CHARS && !label.includes("\u0000");
-    if (token.trim() !== "" && storable && label.trim() !== "") {
+    if (token.trim() !== "" && storable && label !== "") {
       tokens.set(token, label);
     }
   }

@@ -11,6 +11,10 @@ if (process.env.NEXT_PUBLIC_E2E === "1" && process.env.VERCEL !== undefined && p
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  // `next dev` would otherwise write web/AGENTS.md (agent rules and upgrade notes). CLAUDE.md holds
+  // the instructions for agents in this repo; that file is not ignored by git and breaks its rules.
+  agentRules: false,
+  experimental: { agentUpgrade: false },
   // Test links are private: ask search engines not to index any page (PRD 14.1).
   async headers() {
     return [

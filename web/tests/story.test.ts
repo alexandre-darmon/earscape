@@ -190,6 +190,20 @@ describe("StoryRuntime: talk scene and endings", () => {
     expect(story.snapshot().turn).toBe(0);
   });
 
+  it("tells an author reply named not_understood from the built-in not_understood clip", () => {
+    // Reply ids are free snake_case: only intent ids reserve not_understood (PRD 11.9).
+    const manifest = JSON.parse(JSON.stringify(freshManifest()).replaceAll('"r_order"', '"not_understood"')) as Manifest;
+    const story = runtime(manifest);
+    story.start();
+    story.segmentEnded("intro");
+    story.choose(0);
+    story.segmentEnded("bridge");
+    const actions = story.segmentEnded("lock");
+    expect(tap(story, actions, "order")[0]).toEqual({ kind: "playClip", node: "bastien", clip: "reply:not_understood" });
+    expect(resolveClip(manifest, "bastien", "reply:not_understood")?.text).toBe("Je ne reçois pas d'ordres. Pas ce soir.");
+    expect(story.talkInput("not_understood", "voice")[0]).toEqual({ kind: "playClip", node: "bastien", clip: "not_understood" });
+  });
+
   it("ends without outcome when no talk scene was played", () => {
     const manifest = freshManifest();
     const intro = manifest.nodes.intro;

@@ -92,7 +92,7 @@ uv sync --project engine                                    # base dependencies 
 uv run --project engine immerscore doctor                   # what is installed, what is missing
 ```
 
-On the owner's Mac (Apple Silicon), the model extras add Voxtral (voices), Chatterbox (voice cloning) and Whisper (transcription for the evals): `uv sync --project engine --extra voxtral --extra chatterbox --extra whisper`. Models load one at a time, and the engine stops with a message when less than 20% of RAM is free before or after loading one.
+On the owner's Mac (Apple Silicon), the model extras add Voxtral (voices), Chatterbox (voice cloning), Whisper (transcription for the evals) and Stable Audio 3 small (effects, ambiences and music): `uv sync --project engine --extra voxtral --extra chatterbox --extra whisper --extra stableaudio3`. Models load one at a time, and the engine stops with a message when less than 20% of RAM is free before or after loading one. The Stable Audio 3 weights may need a Hugging Face login, and spike S2 still has to measure them on the Mac: see [docs/setup.md](docs/setup.md), section 2.
 
 ### Without any model: the fake engine
 
@@ -122,7 +122,7 @@ Without `DATABASE_URL`, the API uses an in-memory store, so development needs no
 | `immerscore render <story> [--variant plain\|rich\|both] [--only NODE] [--takes N] [--strict]` | Plans, generates, mixes, encodes, evaluates and exports to `dist/<id>/` |
 | `immerscore pick <story> <asset-key> <take>` | Pins a take in `score.lock.json` |
 | `immerscore eval <story> --audio` | Runs the audio evals again on the last render |
-| `immerscore eval <story> --talk [--endpoint URL]` | Validates the golden set; with `--endpoint`, runs it against `/api/talk` and writes a report in `docs/tests/` |
+| `immerscore eval <story> --talk [--endpoint URL] [--golden FILE]` | Validates the golden set; with `--endpoint`, runs it against `/api/talk` and writes a report in `docs/tests/`, or in `.cache/immerscore/talk-eval/` for a golden file outside `stories/` |
 | `immerscore publish <story> [--dry-run] [--allow-fake]` | Uploads the render to Vercel Blob and prints the test links |
 | `npm run dev` | Starts the player locally |
 | `npm run dev:story` | Serves the last local render to the development player |
@@ -144,7 +144,7 @@ Run `immerscore` commands from the repository root as `uv run --project engine i
 
 ## Status
 
-Built with coding agents from [PRD.md](PRD.md); every choice made during the build is in [docs/decisions.md](docs/decisions.md). Milestones M0 to M4 (partition, voices, rich mix, evals, player, A/B test, publish, report) are built and tested with the fake engine. M5 (voice and text in talk scenes) is in progress. Still to do before Test 1: the final story text, casting real voices, sound sources for the rich version (spike S2 or a sound library), the listening check and the phone checks of spike S1. The owner's steps are in [docs/setup.md](docs/setup.md) and the test protocol in [docs/tests/protocol.md](docs/tests/protocol.md). A short audio demo will be added after Test 1.
+Built with coding agents from [PRD.md](PRD.md); every choice made during the build is in [docs/decisions.md](docs/decisions.md). Milestones M0 to M5 (partition, voices, rich mix, evals, player, A/B test, publish, report, voice and text in talk scenes) are built and tested with the fake engine; the talk classifier was chosen with the golden set. Still to do before Test 1: the final story text, casting real voices, spike S2 on the Mac (Stable Audio 3 small, first choice of the [desk research](docs/spikes/s2-desk-research.md)) or a sound library, the HRTF file, the listening check and the phone checks of spike S1. Before Test 2: spike S4 (speech-to-text) and 20 real spoken turns. The owner's steps are in [docs/setup.md](docs/setup.md) and the test protocol in [docs/tests/protocol.md](docs/tests/protocol.md). A short audio demo will be added after Test 1.
 
 ## Related
 
@@ -156,4 +156,5 @@ Built with coding agents from [PRD.md](PRD.md); every choice made during the bui
 - Code: MIT, see [LICENSE](LICENSE).
 - Models, datasets and sounds have their own licenses, listed in [docs/third-party.md](docs/third-party.md). Every rendered asset carries its license in `score.lock.json` and in `manifest.json`.
 - The Voxtral voice model weights are CC BY-NC 4.0 (non-commercial). Tests are non-commercial; any paid use needs another voice engine or a commercial license.
+- Sound effects, ambiences and music of the `stableaudio3` engine come from Stable Audio 3 small, under the Stability AI Community License. Powered by Stability AI.
 - Story texts are not covered by the MIT license (see PRD section 21).

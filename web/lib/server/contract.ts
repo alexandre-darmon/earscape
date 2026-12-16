@@ -441,7 +441,10 @@ export const TALK_CALLS_PER_MINUTE = 6;
 export interface TalkHistoryItem {
   /** What the listener said (the transcript the server returned), typed, or the label of the tap option. */
   input: string;
-  /** The reply id played (TalkStep.reply of lib/runtime/talk.ts), or "not_understood". */
+  /**
+   * The reply id played (TalkStep.reply of lib/runtime/talk.ts), or "not_understood" for the built-in
+   * not_understood line. A reply the author named "not_understood" wins (lib/talk/prompt.ts replyText).
+   */
   reply: string;
 }
 

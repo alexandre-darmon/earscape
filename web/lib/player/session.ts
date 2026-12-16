@@ -72,6 +72,7 @@ import {
   type VisibleOption,
   type VisibleTapOption,
 } from "@/lib/runtime/story";
+import { NOT_UNDERSTOOD } from "@/lib/runtime/talk";
 import { AnswerOutbox } from "./answers";
 import type { SessionApi, TalkCallResult, TalkInput } from "./api";
 import { PausableTimer, sleep, systemClock, type Clock } from "./clock";
@@ -504,15 +505,16 @@ export class PlayerSession {
 
   /**
    * Phase 2: « Écrire plutôt » ("text"), « Je ne peux pas parler » ("tap") or « Parler plutôt »
-   * ("voice"). The choice stays for the next turns of this talk. Not while the microphone is open,
-   * nor during a turn whose input failed (its tap options stay).
+   * ("voice"). The choice stays for the next turns of this talk. Not while the microphone records,
+   * nor during a turn whose input failed (its tap options stay). While the microphone is still
+   * opening (a permission prompt left unanswered, for example), switching drops it.
    */
   showTalkInput(panel: TalkMode): boolean {
     const view = this.current;
-    if (view.screen !== "talk" || !view.modes.includes(panel) || view.voice !== "idle" || view.thinking) return false;
+    if (view.screen !== "talk" || !view.modes.includes(panel) || view.voice === "recording" || view.thinking) return false;
     if (view.notice === "fallback") return false;
     this.talkPanel = panel;
-    this.setView({ ...view, panel, notice: null });
+    this.setView({ ...this.withoutRecording(view), panel, notice: null });
     return true;
   }
 
@@ -953,7 +955,11 @@ export class PlayerSession {
       if (details.reason !== undefined && details.reason !== null) data.reason = details.reason;
       this.logVersion("talk_turn", view.node, data);
       if (step.ended && step.outcome !== null) this.logVersion("talk_outcome", view.node, { outcome: step.outcome, turns: step.turn });
-      this.talkHistory.push({ input: (details.input ?? "").slice(0, TALK_MAX_HISTORY_INPUT_CHARS), reply: step.reply });
+      // The built-in not_understood line goes in as "not_understood", unless the talk has a reply of
+      // that name: the server would read it as that reply (replyText), so the line is left out.
+      const talk = nodeOf(this.required().story.manifest, view.node) as TalkNode;
+      const ambiguous = step.intent === NOT_UNDERSTOOD && Object.hasOwn(talk.replies, NOT_UNDERSTOOD);
+      if (!ambiguous) this.talkHistory.push({ input: (details.input ?? "").slice(0, TALK_MAX_HISTORY_INPUT_CHARS), reply: step.reply });
     }
     void this.run(actions, this.epoch);
     return true;
@@ -1072,8 +1078,10 @@ export class PlayerSession {
   }
 
   /**
-   * A pause or an interruption while the microphone is open drops the recording: the microphone
-   * is released and the loop comes back up. The listener speaks again after « Reprendre ».
+   * A pause, an interruption, the page being hidden or a switch of input while the microphone is
+   * open (or opening) drops the recording: the microphone is released and the loop comes back up.
+   * The listener speaks again after « Reprendre ». The talk waits for an input again, so the idle
+   * line (stopped by startRecording) waits again too; a pause holds its timer.
    */
   private withoutRecording<V extends SessionView>(view: V): V {
     if (view.screen !== "talk" || (view as TalkView).voice === "idle") return view;
@@ -1081,6 +1089,7 @@ export class PlayerSession {
     this.clearRecordTimer();
     this.options.recorder?.cancel();
     this.audio.duckLoop(0);
+    this.startIdleWait(view.node, this.epoch);
     return { ...view, voice: "idle" };
   }
 
