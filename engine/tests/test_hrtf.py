@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import io
+import re
 import shutil
 import zipfile
+from pathlib import Path
 
 import h5py
 import numpy as np
@@ -16,6 +18,12 @@ from immerscore.cli import main
 
 from .conftest import REPO
 from .test_audio_spatial import write_sofa
+
+
+@pytest.fixture(autouse=True)
+def unpinned(monkeypatch):
+    """The fake SOFA archives of these tests are not the real download: they run as if no hash were pinned."""
+    monkeypatch.setattr(hrtf, "SHA256", None)
 
 
 @pytest.fixture
@@ -41,7 +49,16 @@ def test_dataset_is_pinned_to_one_url_with_a_permissive_license():
     assert hrtf.URL.startswith("https://zenodo.org/records/12092466/") and hrtf.LICENSE == "Apache-2.0"
     assert "D1" in hrtf.URL and hrtf.FILE.startswith("D1_") and "KU 100" in hrtf.DATASET
     assert hrtf.FILE.endswith(".sofa") and "48K" in hrtf.FILE
-    assert hrtf.SHA256 is None or len(hrtf.SHA256) == 64
+
+
+def test_the_real_download_is_pinned(root, sofa_bytes):
+    source = Path(hrtf.__file__).read_text(encoding="utf-8")  # the pinned value, not the autouse fixture's None
+    pinned = re.search(r'^SHA256: str \| None = "([0-9a-f]+)"', source, re.M).group(1)
+    assert pinned is not None and len(pinned) == 64 and pinned == pinned.lower()
+    hrtf.SHA256 = pinned
+    with pytest.raises(hrtf.HrtfError, match="SHA-256 mismatch"):
+        hrtf.fetch_assets(root, fetch=lambda url: sofa_bytes, say=lambda line: None)
+    assert not (root / ".cache" / "immerscore" / "hrtf" / hrtf.FILE).exists()
 
 
 def test_fetch_extracts_checks_and_prints_the_engines_yaml_line(root, sofa_bytes):
@@ -132,6 +149,11 @@ def test_doctor_reports_the_sofa_file(root, sofa_bytes):
             else doctor._sofa(root, config)
         )
 
+    # The repository's engines.yaml uses hrtf: without the file, doctor says how to get it.
+    item = sofa_item(None)
+    assert item.status == "MISSING" and "--fetch-assets" in item.detail
+    yaml_file = root / "engines.yaml"
+    yaml_file.write_text(re.sub(r"(?m)^spatial: .*$", "spatial: { mode: simple, sofa: null }", yaml_file.read_text()))
     item = sofa_item(None)
     assert item.status == "INFO" and "not downloaded" in item.detail and "'simple' spatializer" in item.detail
     hrtf.fetch_assets(root, fetch=lambda url: sofa_bytes, say=lambda line: None)

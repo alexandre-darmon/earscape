@@ -27,11 +27,11 @@ stt_eval:  { engine: mlx-whisper, model: "mlx-community/whisper-large-v3-turbo" 
 # (default http://localhost:11434). While the model is TODO, such cues need
 # en=, or their engine refuses them and the render falls back to the next one.
 
-# Spatializer (PRD 13.5.2). `simple` until the owner chooses `hrtf` (PRD 21,
-# Q4). `hrtf` needs `sofa`, a path relative to the repository root:
-# `immerscore doctor --fetch-assets` downloads SADIE II (Apache 2.0) into
-# .cache/immerscore/hrtf/ and prints the line to write here.
-spatial: { mode: simple, sofa: null }
+# Spatializer (PRD 13.5.2). `hrtf` uses the SOFA file below, a path relative to
+# the repository root: `immerscore doctor --fetch-assets` downloads it (SADIE II
+# subject D1, the KU 100 head, Apache 2.0). Without the file (CI, a fresh clone),
+# the render uses `simple` and prints a warning.
+spatial: { mode: hrtf, sofa: .cache/immerscore/hrtf/D1_48K_24bit_256tap_FIR_SOFA.sofa }
 
 # Local folder of sounds for the `library` engine (PRD 13.4.2), relative to
 # the repository root, with an index.csv (columns: file, keywords, license,

@@ -3,7 +3,7 @@
 `immerscore doctor --fetch-assets` downloads one SOFA file into `.cache/immerscore/hrtf/`, which git
 ignores (the repository never holds the file), checks that it opens with h5py and has what
 `audio.spatial.HrtfSpatializer` reads, and prints the line to put in engines.yaml. The spatializer
-stays `simple` until the owner sets `spatial.mode: hrtf` (PRD 21, Q4).
+is used when engines.yaml sets `spatial.mode: hrtf` and the file is there (PRD 21, Q4).
 
 Dataset: SADIE II (University of York), version 2-2 on Zenodo, subject D1 (Neumann KU 100 dummy head),
 48 kHz, 256-tap impulse responses. Subject D2 is the KEMAR head: an earlier version of this file
@@ -13,12 +13,9 @@ audio rendered with it, commercial use included); HUTUBS is CC BY 4.0 (credit re
 the MIT KEMAR SOFA files are less clear. It is also measured at 48 kHz, the rate of the engine, so
 nothing is resampled. See docs/third-party.md.
 
-Not verified from the build machine: its network blocked zenodo.org and www.york.ac.uk, so the URL, the
-name of the file inside the archive and the license come from web search and third-party notices and
-were not checked against the live pages, and `SHA256` is not pinned yet. A third party that pins the
-same archive reports the SHA-256 in `docs/setup.md`, section 1. The download prints the SHA-256 it
-got; once the owner has checked the file and the license page, the hash goes into `SHA256` and every
-later download is verified. The archive member is found by name, else by "48K" in its name.
+Checked on 2026-12-29: the York page and the Zenodo record give Apache 2.0 and D1 = KU 100, and
+`SHA256` is the hash of the archive, which matched the value a third party publishes for it. A download
+whose hash differs is refused. The archive member is found by name, else by "48K" in its name.
 """
 
 from __future__ import annotations
@@ -39,10 +36,12 @@ LICENSE = "Apache-2.0"
 HOMEPAGE = "https://www.york.ac.uk/sadie-project/database.html"
 URL = "https://zenodo.org/records/12092466/files/D1_HRIR_SOFA.zip?download=1"
 FILE = "D1_48K_24bit_256tap_FIR_SOFA.sofa"  # the file kept from the archive
-SHA256: str | None = None  # of the download at URL; None until the owner pins it (see the docstring)
+SHA256: str | None = "366321fa78f211bacc0ec6bea96701625b196a5db54ec16748b0eab0b9705f75"  # of the download at URL
 MAX_BYTES = 300 * 1024 * 1024
 TIMEOUT_S = 60.0
 HDF5_SIGNATURE = b"\x89HDF\r\n\x1a\n"
+
+PINNED = "pinned"  # the default `sha256` of fetch_assets: the module's SHA256, read at call time
 
 Fetch = Callable[[str], bytes]
 Say = Callable[[str], None]
@@ -160,7 +159,7 @@ def fetch_assets(
     root: Path,
     *,
     url: str = URL,
-    sha256: str | None = SHA256,
+    sha256: str | None = PINNED,
     fetch: Fetch | None = None,
     say: Say = print,
     force: bool = False,
@@ -188,10 +187,14 @@ def fetch_assets(
             f"download failed: {exc}. Check the network (the host must be reachable), or download the file by "
             f"hand from {HOMEPAGE} and put the .sofa file in {folder}"
         ) from exc
+    if sha256 == PINNED:
+        sha256 = SHA256
     digest = hashlib.sha256(data).hexdigest()
     if sha256 and digest != sha256.lower():
         raise HrtfError(f"SHA-256 mismatch: expected {sha256}, got {digest}. The file was not kept")
-    if not sha256:
+    if sha256:
+        say(f"fetch-assets: SHA-256 of the download matches the pinned one ({digest})")
+    else:
         say(
             f"fetch-assets: SHA-256 of the download: {digest}. It is not pinned yet: after checking the license "
             f"at {HOMEPAGE}, record it as SHA256 in engine/immerscore/hrtf.py"

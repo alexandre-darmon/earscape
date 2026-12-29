@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 
 import numpy as np
 import pytest
@@ -315,12 +316,15 @@ def test_mixer_uses_the_spatializer_of_engines_yaml(tmp_path):
     from .test_audio_spatial import write_sofa
 
     rendered = render(tmp_path, "[SFX porte | pos=left-mid, dur=1s, room=none]")
-    assert Mixer.from_root(rendered.story, rendered.plan, rendered.lock, tmp_path).spatializer.name == "simple"
     engines = tmp_path / "engines.yaml"
-    simple = "spatial: { mode: simple, sofa: null }"
-    assert simple in engines.read_text(encoding="utf-8")
+    text = engines.read_text(encoding="utf-8")
+    assert re.search(r"(?m)^spatial: \{ mode: hrtf, sofa: \.cache/", text)  # the repository's choice
+    # Its SOFA file is not in this root (as in CI): the mix falls back to the simple spatializer.
+    assert Mixer.from_root(rendered.story, rendered.plan, rendered.lock, tmp_path).spatializer.name == "simple"
+    engines.write_text(re.sub(r"(?m)^spatial: .*$", "spatial: { mode: simple, sofa: null }", text))
+    assert Mixer.from_root(rendered.story, rendered.plan, rendered.lock, tmp_path).spatializer.name == "simple"
     write_sofa(tmp_path / "tiny.sofa")
-    engines.write_text(engines.read_text(encoding="utf-8").replace(simple, "spatial: { mode: hrtf, sofa: tiny.sofa }"))
+    engines.write_text(re.sub(r"(?m)^spatial: .*$", "spatial: { mode: hrtf, sofa: tiny.sofa }", text))
     mixer = Mixer.from_root(rendered.story, rendered.plan, rendered.lock, tmp_path, keep_stems=BUSES)
     assert mixer.spatializer.name == "hrtf"
     left, right = energy(mixer.mix_scene("s", "rich").stems["sfx"])
