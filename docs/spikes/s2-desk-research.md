@@ -305,6 +305,56 @@ Per candidate, on the 32 GB MacBook Pro, with no other large app open:
 | License | Accept the Hugging Face gate of the Stability weights; read the model card's license line for each model used; record each in `docs/third-party.md` | Every asset's license is in the lock and manifest |
 | HRTF | `immerscore doctor --fetch-assets` with the D1 settings; compare the printed SHA-256 with the value above; open the SOFA file's `License` attribute; run the left/right test with `spatial.mode: hrtf` | Hash pinned, test green |
 
+## Results on the build machine (2026-12-29)
+
+Spike S2 asks for a run on the owner's Mac. This first run was on the build machine instead: Linux x86_64, 4 vCPU,
+16 GB, no GPU, with MLX 0.33 for Linux CPU and mlx-audio 0.6.13. Its speeds say nothing about the Mac. What it does
+show: the models download, the engine's `stableaudio3` adapter makes real sound, and the prompts mostly work.
+
+Setup notes for a Linux CPU run (not needed on the Mac):
+
+- The `mlx-cpu` wheel links the reference BLAS, which is about 75 times slower than OpenBLAS on a matrix product.
+  Preloading OpenBLAS (`LD_PRELOAD=.../libopenblas.so.0`) fixed it.
+- The `mlx-community` Stable Audio 3 small repositories are not gated: they downloaded without a Hugging Face login.
+  Their license line is `stable-audio-community`, as in `docs/third-party.md`. The upstream `stabilityai` repositories
+  are gated.
+
+Generation with the script of `docs/setup.md`, section 2 (8 steps):
+
+| Prompt | Seconds asked | Compute, seed 1 / seed 2 | CLAP match, seed 1 / seed 2 | Level (RMS) |
+| --- | --- | --- | --- | --- |
+| 1 rain | 30 | 64 s / 71 s | 0.44 / 0.56, own prompt first | -31 / -29 dBFS |
+| 2 sluice gate | 30 | 80 s / 85 s | 0.25 / 0.12, rain ranked first | -28 / -28 dBFS |
+| 3 door, then steps | 4 | 32 s / 34 s | 0.23 / 0.21, own prompt first | -35 / -35 dBFS |
+| 4 bell | 5 | 40 s / 41 s | 0.46 / 0.44, own prompt first | -33 / -31 dBFS |
+| 5 cello drone (small-music) | 30 | 84 s / 66 s | 0.46 / 0.30, own prompt first | -21 / -21 dBFS |
+
+- Load: 29 s for small-sfx and 32 s for small-music on the first run, 1 s once cached. Peak MLX memory 2.7 GB for
+  each model; free RAM stayed at 73% or more.
+- Determinism: the same prompt and seed gave the same audio, sample for sample, and another seed gave other audio
+  (CPU; the Mac's GPU may differ).
+- CLAP match: the cosine similarity of each clip with its prompt by the CLAP model `laion/clap-htsat-unfused`, and
+  whether the clip is closer to its own prompt than to the four others. It is a rough automatic check, not a
+  listening score: 8 clips of 10 rank their own prompt first. Both sluice clips sound closer to "rain" than to an
+  iron gate, so prompt 2 is the one to listen to first. A more concrete prompt (for example "water slamming
+  against a metal gate, heavy splashes, metallic impacts") may help.
+- The engine adapter, run on the bell without `dur`: 5 s generated, resampled to 48 kHz, silence cut to 4.17 s,
+  peak -7 dBFS. The adapter works end to end.
+
+Whole story with real sounds: `immerscore render` of the reference story in a scratch copy, with `stableaudio3` for
+the 17 ambience, effect and music assets, the `hrtf` spatializer and placeholder (`fake`) voices. The 17 takes took
+about 15 minutes here. Every blocking eval that could be measured passed: loudness -16.00 LUFS, variant match
+0.00 LU, true peak -2.18 dBTP at most, no clipping, talk clips within 0.01 LU, left and right 1.90 dB at least. The two
+loop seams scored 0.1 dB and 1.2 dB (warning above 3 dB). The two speech evals were skipped, since the voices were
+placeholders. The `SING` cue has no recording yet and used the `fake` engine.
+
+Voices: Voxtral (4-bit) loaded in 40 s and said "Je ne l'ouvrirai pas." with `fr_male`, which Whisper large-v3-turbo
+transcribed exactly. But 4-bit models run on one CPU core in MLX for Linux: 85 s per 80 ms frame, about 1000 times
+slower than real time, so the voices of the story can only be generated on the Mac.
+
+Still for the owner: listen to the 10 clips and score them (pass: an average of 3.5, no prompt below 3), and measure
+speed and memory on the Mac.
+
 ## Proposed open questions (for PRD 21)
 
 | Question | Conservative default |

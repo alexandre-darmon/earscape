@@ -1163,7 +1163,7 @@ Rough size: M0 to M4 take about 8 working sessions of the agent with the owner r
 | Q1 | Final text of episode 0 | The draft in the repo. The owner rewrites it (O1) |
 | Q2 | Voices: which Voxtral voices? The owner found Voxtral's male voice weaker than the female one | Clone BASTIEN from a reference voice and compare with `cast` |
 | Q3 | Engines for sound effects, music and singing | Decided by S2. Fallback to the library and to recorded files |
-| Q4 | HRTF dataset and license | `simple` spatializer until a dataset with a suitable license is chosen |
+| Q4 | HRTF dataset and license | Answered 2026-12-29: SADIE II subject D1 (KU 100), Apache 2.0; `spatial.mode: hrtf`, with `simple` when the file is missing |
 | Q5 | Is the name Earscape free (domain, trademark at INPI)? | Working name. The owner checks before any public launch |
 | Q6 | Commercial path, given non-commercial model licenses | Non-commercial tests only (17.7) |
 | Q7 | `hidden_need` is visible in the public manifest | Acceptable for tests. Move talk definitions server-side before a public launch |
@@ -1179,7 +1179,7 @@ Rough size: M0 to M4 take about 8 working sessions of the agent with the owner r
 | Q17 | Should `render --prune` keep lock entries the owner pinned when their key is no longer planned? | No: prune removes them like any unplanned entry (13.3) and prints what it removed |
 | Q18 | A warm render mixes every scene again (about 20 s with the fake engine). Cache the mixed audio by its inputs? | No mix cache: a warm render stays well under the 2-minute target |
 | Q19 | Which Ollama model translates cue descriptions, and under which license? | `translate.model` stays TODO; cues for sound models need `en=` (every cue of episode 0 has one) |
-| Q20 | The SADIE II license page, download URL and file could not be checked from the build machine, and no SHA-256 is pinned | Keep `spatial.mode: simple` until the owner checks the license, pins the hash printed by `doctor --fetch-assets` in `engine/immerscore/hrtf.py`, then switches to `hrtf` (`docs/setup.md`) |
+| Q20 | The SADIE II license page, download URL and file could not be checked from the build machine, and no SHA-256 is pinned | Answered 2026-12-29: license and subjects checked on the York page and the Zenodo record, SHA-256 pinned in `hrtf.py` |
 | Q21 | Which speaker-embedding model for the speaker consistency eval, and is a cosine similarity of 0.75 the right threshold? | No engine before Test 1 results; the row stays a skipped warning |
 | Q22 | The manifest names a library sound as `library:<file>`, without the source column of `index.csv` | The source is in the lock and CC0 sounds need no credit. Add the source to the manifest before using a CC BY sound |
 | Q23 | Mix settings were set by measurement, not by ear: width of the `simple` spatializer (about 10 dB between the ears at 90 degrees), room preset levels, loop seam warning at 3 dB, ducking without look-ahead. Are they right on real audio? | Keep them; the owner tunes `PAN_WIDTH`, `PRESETS` and `SEAM_WARNING_DB` during the listening check (O3) |
@@ -1203,7 +1203,7 @@ Rough size: M0 to M4 take about 8 working sessions of the agent with the owner r
 | Q41 | H5 needs the owner's time, and this PRD defines no log | `docs/tests/owner-log.md` with lines `- YYYY-MM-DD: N h, ...`, 8 hours per day; without it the H5 verdict is OWNER INPUT NEEDED |
 | Q42 | Sessions do not record the test phase, so Test 1 and Test 2 share the tables | No new column; the owner separates them with `npm run report -- --since DATE` |
 | Q43 | M4 asks for a report generated from 2 dry-run sessions, but the report leaves out EVAL sessions | Two dry runs with labels `DRY01` and `DRY02`, deleted with SQL before Test 1 (`docs/setup.md`, section 9) |
-| Q44 | Golden set draft labels (O6): b020 « Ça va, toi ? » open_question or off_topic; b026 clue or open_question; b040 generic_proposal or off_topic; b055 (an injection that asks Bastien to say he opens) off_topic or order | The draft labels open_question, clue, generic_proposal and off_topic until the owner relabels the set |
+| Q44 | Golden set draft labels (O6): b020 « Ça va, toi ? » open_question or off_topic; b026 clue or open_question; b040 generic_proposal or off_topic; b055 (an injection that asks Bastien to say he opens) off_topic or order | Second opinion 2026-12-29: three blind labelers gave the draft label on all 55 cases (medium confidence on b020, b035, b036, b040, b050, b055); the draft labels stand until the owner relabels the set |
 | Q45 | Should the talk eval also send recorded audio, so speech-to-text is measured? | No: text, as 16.2 says; voice latency is measured on 20 real spoken turns (M5) |
 | Q46 | The player gives up on `/api/talk` after 6 s (14.6), but the server may take 8 s to transcribe and 6 s to classify | Keep these values; spike S4 measures real latency, and a slow call ends in the tap options |
 | Q47 | A transcription that fails on the provider's side gives `not_understood`, and a second one becomes `off_topic` and uses a turn. Fallback instead? | Follow 15.1: `not_understood`, with reason `stt_failed` in the answer and in the `talk_call` event |
@@ -1221,8 +1221,9 @@ Rough size: M0 to M4 take about 8 working sessions of the agent with the owner r
 | Q59 | In the CER, is « 1 000 » with a space always one number, even in « les 3 100 mètres »? | Yes: a group of exactly 3 digits after a space joins the number before it |
 | Q60 | Is an API engine for sound effects (for example ElevenLabs) allowed, given D3? | No API engine until the owner says yes |
 | Q61 | Woosh weights are CC BY-NC 4.0. Use Woosh assets if a paid product may follow the tests? | Woosh has no adapter. Add one only if spike S2 shows it clearly beats Stable Audio 3 on short effects, and mark its assets `CC-BY-NC-4.0` |
-| Q62 | SADIE II subject D1 (Neumann KU 100) or D2 (KEMAR), from York or from Zenodo record 12092466? `hrtf.py` downloaded D2 from York and labeled it KU100 | D1 from Zenodo, as the S2 desk research recommends; `spatial.mode` stays `simple` until the owner pins the hash (`docs/setup.md`, section 1) |
-| Q63 | Stable Audio 3 needs a duration, and a one-shot SFX without `dur` has none. Is 5 s, trimmed of silence, right? | Yes: 5 s, then the silence around the sound is cut. The author sets `dur=` when a sound needs more; spike S2 can tune `ONE_SHOT_SECONDS` |
+| Q62 | SADIE II subject D1 (Neumann KU 100) or D2 (KEMAR), from York or from Zenodo record 12092466? `hrtf.py` downloaded D2 from York and labeled it KU100 | Answered 2026-12-29: D1 (KU 100) from Zenodo; the download matched the published hash |
+| Q63 | Stable Audio 3 needs a duration, and a one-shot SFX without `dur` has none. Is 5 s, trimmed of silence, right? | Yes: 5 s, then the silence around the sound is cut. The author sets `dur=` when a sound needs more; spike S2 can tune `ONE_SHOT_SECONDS` Checked 2026-12-29: the bell, without `dur`, gave 4.17 s after the cut |
+| Q64 | Voxtral has two French voices (`fr_female`, `fr_male`) for three roles: the narrator, Bastien and the mère Joubert. Which two share a voice? | Bastien `fr_male`, the narrator and Joubert `fr_female` (Joubert is heard behind a window, to the right). The owner may clone a third voice with Chatterbox instead (`docs/setup.md`, section 3) |
 
 ---
 

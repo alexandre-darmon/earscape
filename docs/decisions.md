@@ -880,3 +880,22 @@ Reason: the owner can measure speed, memory and quality without writing code, an
 Decision: `engine/immerscore/hrtf.py` downloads `D1_HRIR_SOFA.zip` of SADIE II version 2-2 from Zenodo record 12092466 and keeps `D1_48K_24bit_256tap_FIR_SOFA.sofa`. `SHA256` stays unpinned and `spatial.mode` stays `simple` until the owner checks the download (`docs/setup.md`, section 1). This replaces the earlier entry that left `hrtf.py` unchanged.
 
 Reason: the S2 desk research found that the code downloaded subject D2, which is the KEMAR head, and labeled it KU100. The first decision meant the KU 100, so the code now matches it. Zenodo is the citable version and publishes checksums. Neither host could be reached from the build machine, so the owner's first download is still the real check.
+
+## 2026-12-29: HRTF spatializer on, SADIE II D1 hash pinned
+
+Decision: `engines.yaml` sets `spatial: { mode: hrtf, sofa: .cache/immerscore/hrtf/D1_48K_24bit_256tap_FIR_SOFA.sofa }`, and `SHA256` in `engine/immerscore/hrtf.py` is `366321fa78f211bacc0ec6bea96701625b196a5db54ec16748b0eab0b9705f75`. CI and fresh clones have no SOFA file, so their renders use the `simple` spatializer with a warning, as before.
+
+Reason: the build machine could reach York and Zenodo on 2026-12-29. Both give Apache 2.0 and D1 = KU 100, the Zenodo MD5 of `D1_HRIR_SOFA.zip` and the SHA-256 of the download match the values a third party published, and the fake render with HRTF passes every blocking eval (`Left and right` 4.29 dB, 47 s instead of 21 s). That was the last step of PRD 21 Q20, so the owner has nothing left to do but fetch the file.
+
+## 2026-12-29: Golden set second opinion
+
+Decision: the draft labels of `stories/ep00-la-crue/talk-golden.jsonl` are kept. Three agents labeled the 55 cases blind (without the draft labels), each with its own lens (literal reading of the intents, a real player's meaning, injection and edge cases), and all three gave the draft label on every case. Six cases got only medium confidence: b020, b035, b036, b040, b050 and b055 (PRD 21, Q44).
+
+Reason: the owner asked the agent to do the remaining owner steps itself. Model labels are not a human ground truth, so O6 stays open for the owner, but there is no label to change.
+
+## 2026-12-29: Stable Audio 3 small stays first for effects, ambiences and music
+
+Decision: the order of `engines.yaml` is unchanged (`sfx: [stableaudio3, ...]`, `music: [stableaudio3, ...]`). The first run of spike S2 happened on the build machine (Linux, CPU only); its results are in `docs/spikes/s2-desk-research.md`, "Results on the build machine". The owner still scores the clips by ear and times them on the Mac.
+
+Reason: the adapter made real sound end to end, the same seed gave the same audio, 8 of the 10 test clips matched their own prompt best by an automatic CLAP check, and a full render of the reference story with these sounds and the HRTF spatializer passed every blocking eval it could measure. The sluice gate prompt was the weak one (both clips closer to "rain"), so it is the first to listen to. Voices could not be rendered here: 4-bit Voxtral runs on one CPU core in MLX for Linux, about 1000 times slower than real time, although its one test line was transcribed exactly.
+
